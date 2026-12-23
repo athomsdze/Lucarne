@@ -1,6 +1,7 @@
 //! Réglages de Lucarne. Chaque changement s'applique tout de suite.
 
 use crate::draw::{self, Glass};
+use crate::google::{Ask, tint};
 use crate::ui::{Act, Ctx, Panel, Ui, View, edit, font};
 use crate::widgets;
 use core_portable::art::Art;
@@ -22,7 +23,9 @@ const SIDE: f32 = 196.0;
 const LEFT: f32 = SIDE + 26.0;
 const WIDE: f32 = SIZE.0 - LEFT - 26.0;
 
-const SECTIONS: [(&str, Glyph); 8] = [
+/// Rang de la page « Comptes ».
+pub const ACCOUNTS: usize = 8;
+const SECTIONS: [(&str, Glyph); 9] = [
     ("Apparence", Glyph::Sun),
     ("Dock", Glyph::Layers),
     ("Barre et île", Glyph::Island),
@@ -31,6 +34,7 @@ const SECTIONS: [(&str, Glyph); 8] = [
     ("Fonds d'écran", Glyph::Photos),
     ("Vie privée", Glyph::Shield),
     ("Système", Glyph::Settings),
+    ("Comptes", Glyph::Mail),
 ];
 
 pub struct Options {
@@ -163,6 +167,7 @@ fn body(ui: &mut Ui, section: usize) {
         4 => visual(&mut rows),
         5 => walls(&mut rows),
         6 => privacy(&mut rows),
+        ACCOUNTS => accounts(&mut rows),
         _ => system(&mut rows),
     }
 }
@@ -448,7 +453,10 @@ fn widget(r: &mut Rows) {
             LEFT + (i % 3) as f32 * (each + 8.0),
             r.y + (i / 3) as f32 * 40.0,
         );
-        let size = if matches!(kind, Kind::Lecture | Kind::Mondiales | Kind::Rappels) {
+        let size = if matches!(
+            kind,
+            Kind::Lecture | Kind::Mondiales | Kind::Rappels | Kind::Mails | Kind::Drive
+        ) {
             Size::M
         } else {
             Size::S
@@ -675,10 +683,62 @@ fn privacy(r: &mut Rows) {
     for t in [
         "Écouter le micro : le visualiseur n'écoute que le son joué par le PC.",
         "Enregistrer ce que tu tapes ou ce que tu cliques.",
-        "Envoyer des statistiques ou demander un compte.",
+        "Envoyer des statistiques ou imposer un compte.",
     ] {
         r.note(t);
     }
+}
+
+fn accounts(r: &mut Rows) {
+    let g = &r.ui.x.world.google;
+    let half = (WIDE - 10.0) / 2.0;
+    if !g.client {
+        for t in [
+            "À faire une seule fois : Google demande d'inscrire Lucarne à ton nom.",
+            "1. Sur la page de Google, crée un projet, puis active Gmail API et Drive API.",
+            "2. Écran d'accord : type Externe, puis « Publier l'application ».",
+            "3. Crée un client OAuth de type « Application de bureau ».",
+            "4. Télécharge son fichier JSON, puis choisis-le ici.",
+        ] {
+            r.note(t);
+        }
+        r.y += 8.0;
+        let page = Act::Browse("https://console.cloud.google.com/apis/credentials".into());
+        r.ui.button("Ouvrir la page de Google", LEFT, r.y, half, false, page);
+        let pick = Act::Google(Ask::Import);
+        let x = LEFT + half + 10.0;
+        r.ui.button("Choisir le fichier JSON", x, r.y, half, true, pick);
+        return;
+    }
+    r.title("Comptes Google, pour les widgets Mails et Drive");
+    for (i, a) in g.accounts.iter().take(6).enumerate() {
+        let ink = r.ui.ink;
+        r.ui.fill(LEFT, r.y, WIDE, 46.0, 8.0, ink, 0.045);
+        r.ui.fill(LEFT + 14.0, r.y + 18.0, 10.0, 10.0, 5.0, tint(i), 1.0);
+        let f = font(13.0).max(WIDE - 230.0);
+        r.ui.text(&a.email, LEFT + 34.0, r.y + 23.0, f);
+        if a.expired {
+            let f = font(12.0).right().ink(r.ui.x.theme.accent);
+            r.ui.text("À reconnecter", LEFT + WIDE - 110.0, r.y + 23.0, f);
+        }
+        let out = Act::Google(Ask::Remove(a.email.clone()));
+        r.ui.button("Retirer", LEFT + WIDE - 96.0, r.y + 6.0, 88.0, false, out);
+        r.y += 52.0;
+    }
+    if g.accounts.is_empty() {
+        r.note("Aucun compte pour l'instant.");
+    }
+    r.y += 6.0;
+    let word = if g.connecting {
+        "Termine dans ton navigateur…"
+    } else {
+        "Ajouter un compte"
+    };
+    let add = Act::Google(Ask::Connect);
+    r.ui.button(word, LEFT, r.y, half, !g.connecting, add);
+    r.y += 48.0;
+    r.note("Lucarne lit les titres des mails et les noms des fichiers, jamais leur contenu.");
+    r.note("Ton mot de passe reste chez Google. Les clés sont chiffrées sur ce PC.");
 }
 
 fn system(r: &mut Rows) {

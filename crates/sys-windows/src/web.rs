@@ -1,5 +1,5 @@
 //! Les seuls accès réseau du programme, en HTTPS, par la pile de Windows : Open-Meteo, les mises à
-//! jour sur GitHub, et les miniatures de YouTube si l'utilisateur les a permises.
+//! jour sur GitHub, Google pour les comptes ajoutés, et les miniatures de YouTube si l'utilisateur les a permises.
 
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
@@ -17,6 +17,10 @@ pub enum Host {
     Forecast,
     Covers,
     Updates,
+    /// Clés d'accès de Google, titres des mails et noms des fichiers.
+    Tokens,
+    Mail,
+    Drive,
 }
 
 const MAX_BYTES: usize = 256 * 1024;
@@ -42,6 +46,19 @@ pub fn get(host: Host, path: &str) -> Option<Vec<u8>> {
 }
 
 pub fn get_limited(host: Host, path: &str, max: usize) -> Option<Vec<u8>> {
+    send(host, path, max, "", None)
+        .filter(|r| r.0 == 200)
+        .map(|r| r.1)
+}
+
+/// Rend le code et le corps de la réponse. Un `body` fait un envoi « POST ».
+pub fn send(
+    host: Host,
+    path: &str,
+    max: usize,
+    header: &str,
+    body: Option<&str>,
+) -> Option<(u32, Vec<u8>)> {
     // GitHub range ses fichiers sur un autre serveur : lui seul peut y renvoyer, toujours en HTTPS.
     // Ce qui en vient n'est utilisé qu'avec notre signature.
     let policy = match host {
@@ -53,8 +70,19 @@ pub fn get_limited(host: Host, path: &str, max: usize) -> Option<Vec<u8>> {
         Host::Forecast => w!("api.open-meteo.com"),
         Host::Covers => w!("i.ytimg.com"),
         Host::Updates => w!("github.com"),
+        Host::Tokens => w!("oauth2.googleapis.com"),
+        Host::Mail => w!("gmail.googleapis.com"),
+        Host::Drive => w!("www.googleapis.com"),
     };
-    // SAFETY: chaînes vivantes pendant les appels ; poignées fermées dans l'ordre inverse ;
+    let verb = if body.is_some() {
+        w!("POST")
+    } else {
+        w!("GET")
+    };
+    let header: Vec<u16> = header.encode_utf16().collect();
+    let header = (!header.is_empty()).then_some(header.as_slice());
+    let size = body.map_or(0, str::len) as u32;
+    // SAFETY: chaînes et corps vivants pendant les appels ; poignées fermées dans l'ordre inverse ;
     // chaque lecture est bornée par la taille du tampon.
     unsafe {
         let session = Handle::new(WinHttpOpen(
@@ -68,7 +96,7 @@ pub fn get_limited(host: Host, path: &str, max: usize) -> Option<Vec<u8>> {
         let server = Handle::new(WinHttpConnect(session.0, host, 443, 0))?;
         let request = Handle::new(WinHttpOpenRequest(
             server.0,
-            w!("GET"),
+            verb,
             &HSTRING::from(path),
             PCWSTR::null(),
             PCWSTR::null(),
@@ -82,7 +110,8 @@ pub fn get_limited(host: Host, path: &str, max: usize) -> Option<Vec<u8>> {
             Some(&policy),
         )
         .ok()?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).ok()?;
+        let body = body.map(|b| b.as_ptr().cast());
+        WinHttpSendRequest(request.0, header, body, size, size, 0).ok()?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).ok()?;
         let (mut status, mut size) = (0u32, 4u32);
         WinHttpQueryHeaders(
@@ -94,9 +123,6 @@ pub fn get_limited(host: Host, path: &str, max: usize) -> Option<Vec<u8>> {
             std::ptr::null_mut(),
         )
         .ok()?;
-        if status != 200 {
-            return None;
-        }
         let mut out = Vec::new();
         let mut part = [0u8; 8192];
         loop {
@@ -109,7 +135,7 @@ pub fn get_limited(host: Host, path: &str, max: usize) -> Option<Vec<u8>> {
             )
             .ok()?;
             if n == 0 {
-                return Some(out);
+                return Some((status, out));
             }
             out.extend_from_slice(&part[..n as usize]);
             if out.len() > max {

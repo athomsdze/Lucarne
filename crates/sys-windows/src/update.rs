@@ -140,7 +140,7 @@ pub fn just_updated(current: &str) -> bool {
     done
 }
 
-fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
+pub(crate) fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
     let mut out = [0; 32];
     // SAFETY: algorithme fourni par Windows ; les tampons vivent pendant l'appel.
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut out) }

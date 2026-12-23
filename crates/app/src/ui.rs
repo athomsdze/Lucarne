@@ -3,6 +3,7 @@
 //! Les mesures données aux fonctions de `Ui` sont en pixels à 100 % ; l'échelle est appliquée ici.
 
 use crate::draw::{self, Glass, Sizes, Theme};
+use crate::google::Ask;
 use crate::world::World;
 use core_portable::art::Art;
 use core_portable::command::Command;
@@ -79,6 +80,11 @@ pub enum Act {
     IslandOpen(bool),
     City(City),
     Clean(Clean),
+    Google(Ask),
+    /// Page « Comptes » des réglages.
+    Accounts,
+    /// Page web.
+    Browse(String),
     Quit,
     Close,
 }

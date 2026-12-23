@@ -30,6 +30,24 @@ pub fn open(name: &str) {
     }
 }
 
+/// Page web, dans le navigateur choisi dans Windows.
+pub fn browse(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    // SAFETY: chaînes terminées par zéro, vivantes pendant l'appel.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
 pub fn reveal(path: &str) {
     if !path.contains('"') {
         explorer(&format!("/select,\"{path}\""));

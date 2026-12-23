@@ -4,6 +4,7 @@
 use crate::desk::{self, Desk};
 use crate::draw::{self, Clock, Glass, Icon, Sizes, Theme};
 use crate::genie::Genie;
+use crate::google::{self, News};
 use crate::grid::{self, Grid};
 use crate::menu::{self, Entry, Menu};
 use crate::preview::{self, Preview};
@@ -407,6 +408,20 @@ fn desk_picture(mut dock: Dock, path: &str, kind: &str) -> Outcome<()> {
         }];
         dock.world.load_photo(false);
         dock.world.focus = Some(Timer::Paused(Duration::from_secs(1112)));
+    }
+    if parts.contains(&"comptes") || parts.contains(&"comptes-vides") {
+        dock.world.google = crate::google::Google::default();
+        if parts.contains(&"comptes") {
+            dock.world.google = crate::google::example(dock.world.now);
+        }
+        dock.settings.widgets.clear();
+        for kind in [Kind::Mails, Kind::Drive] {
+            for size in [Size::S, Size::M, Size::L] {
+                let all = &dock.settings.widgets;
+                let p = core_portable::widgets::free_spot(all, kind, size, (1920, 1000));
+                dock.settings.widgets.push(p);
+            }
+        }
     }
     dock.refresh_screen()?;
     dock.world.active = "Brave".into();
@@ -1184,6 +1199,7 @@ impl Dock {
         self.install_update();
         self.world.minute();
         self.world.weather(&self.settings, false);
+        self.google_due();
         let now = self.world.now;
         let mut due = Vec::new();
         for r in &mut self.settings.reminders {
@@ -1317,6 +1333,7 @@ impl Dock {
                     f.show_cities(&query, all);
                 }
             }
+            Job::Google(news) => self.google_news(news),
             Job::Measured(sizes, open) => {
                 let c = &mut self.world.cleaner;
                 (c.sizes, c.open, c.stage) = (sizes, open, Stage::Ready);
@@ -1633,6 +1650,21 @@ impl Dock {
                 }
                 self.desk.widgets.touch(&[Kind::Nettoyage]);
             }
+            Act::Google(ask) => {
+                self.world.ask_google(ask);
+                self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
+                self.desk.touch_panels();
+            }
+            Act::Accounts => {
+                if self.desk.options.is_none() {
+                    self.act(Act::Show(View::Options))?;
+                }
+                self.act(Act::Section(crate::options::ACCOUNTS))?;
+            }
+            Act::Browse(url) => {
+                self.desk.close();
+                launch::browse(&url);
+            }
             Act::Quit => self.quit = true,
             Act::Close => self.desk.close(),
         }
@@ -1644,6 +1676,48 @@ impl Dock {
         self.edit(|s| (s.city, s.online) = (Some(city), true))?;
         self.world.weather(&self.settings, true);
         Ok(())
+    }
+
+    fn google_news(&mut self, news: News) {
+        match news {
+            News::Imported(None) => return,
+            News::Imported(Some(true)) => {}
+            News::Imported(Some(false)) => self.say(
+                "Ce n'est pas le bon fichier",
+                "Prends le fichier JSON d'un client « Application de bureau ».".into(),
+            ),
+            News::Connected(done) => {
+                self.world.google.connecting = false;
+                match done {
+                    Ok(email) => self.say("Compte ajouté", email),
+                    Err(f) => self.say("Compte non ajouté", google::failure(f).into()),
+                }
+            }
+            News::Removed(true) => {}
+            News::Removed(false) => {
+                self.say(
+                    "Compte non retiré",
+                    "Le fichier n'a pas pu être écrit.".into(),
+                );
+            }
+            News::Fresh(all) => {
+                self.world.google.fresh(all);
+                self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
+                self.desk.touch_panels();
+                return;
+            }
+        }
+        self.world.google.follow(&sys_windows::google::load());
+        self.google_due();
+        self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
+        self.desk.touch_panels();
+    }
+
+    /// Rien n'est demandé à Google tant qu'aucun widget ne le montre.
+    fn google_due(&mut self) {
+        if self.settings.widgets_on && self.desk.widgets.has(&[Kind::Mails, Kind::Drive]) {
+            self.world.look_at_google();
+        }
     }
 
     fn focus_changed(&mut self) {

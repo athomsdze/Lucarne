@@ -8,6 +8,7 @@ mod dock;
 mod draw;
 mod finder;
 mod genie;
+mod google;
 mod grid;
 mod island;
 mod menu;

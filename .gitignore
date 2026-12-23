@@ -2,3 +2,5 @@
 /dist
 *.key
 *.dpapi
+client_secret*.json
+google.dat

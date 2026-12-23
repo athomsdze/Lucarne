@@ -43,6 +43,8 @@ pub enum Glyph {
     Broom,
     Pin,
     Power,
+    Mail,
+    Drive,
 }
 
 impl Glyph {
@@ -80,6 +82,10 @@ impl Glyph {
             Self::Wave => "M3 10h.01M5.8 7.5v5M8.6 4.5v11M11.4 7v6M14.2 5.5v9M17 9v2",
             Self::Photos => "M3 4.5h14v11H3zM3 13l4-3.5l3 2.5l3-3.5l4 4M7.5 7.5h.01",
             Self::Power => "M6.2 5.8a6 6 0 1 0 7.6 0M10 3v6.5",
+            Self::Mail => "M3 5h14v10.5H3zM3 5.5l7 5.5l7-5.5",
+            Self::Drive => {
+                "M7.5 3.5h5l5 8.5l-2.5 4.5H5L2.5 12zM7.5 3.5l5 8.5h5M12.5 12H7.5l-2.5 4.5"
+            }
             Self::Close => "M5 5l10 10M15 5L5 15",
             Self::Plus => "M10 4v12M4 10h12",
             Self::Minus => "M4 10h12",

@@ -7,6 +7,7 @@ pub mod background;
 pub mod capture;
 pub mod clean;
 pub mod desktop;
+pub mod google;
 pub mod history;
 pub mod icons;
 pub mod install;

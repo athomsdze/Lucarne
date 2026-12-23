@@ -106,3 +106,8 @@ Essayé en vrai dans un profil d'essai : première installation, mise à jour pa
 ## Version 1.0.6 (23 décembre 2026)
 
 - Même programme que la 1.0.5, publié pour essayer la mise à jour par GitHub.
+
+## Version 1.1.0 (23 décembre 2026)
+
+- Widgets Mails (Gmail) et Drive (Google), trois tailles, plusieurs comptes mêlés ou un par un, page Comptes dans les réglages.
+- Vérifié : tests automatiques (réponses de Google, coffre chiffré, retour du navigateur, intrus) et images. Pas encore essayé avec un vrai compte Google.

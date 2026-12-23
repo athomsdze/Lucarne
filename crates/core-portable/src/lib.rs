@@ -12,6 +12,7 @@ pub mod dock;
 pub mod files;
 pub mod footage;
 pub mod glyphs;
+pub mod google;
 pub mod grid;
 pub mod ics;
 pub mod paint;

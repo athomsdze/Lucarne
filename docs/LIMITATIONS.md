@@ -48,3 +48,8 @@ Sans image fournie par l'application, une fenêtre réduite, en pause ou protég
 - Les réglages d'une version portable sont repris si elle est ouverte, ou si l'installateur est à côté de son dossier `data`.
 - Désinstaller en effaçant les réglages garde le fond d'écran créé par Lucarne si celui d'avant n'existe plus.
 - Son de l'île : agit sur l'application entière (tous les onglets d'un navigateur) ; le curseur affiché dans la page ne bouge pas.
+
+## Mails et Drive
+
+- Gmail et Google Drive seulement pour l'instant. Pas de réponse, de suppression ni de marquage depuis le widget : un clic ouvre la page de Google.
+- Relevé toutes les 5 minutes, 8 lignes par compte.

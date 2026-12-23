@@ -33,4 +33,4 @@ La clé de signature reste sur le PC de l'auteur, hors du projet.
 
 ## Documents
 
-[Avancement](docs/PROGRESS.md) · [Limites](docs/LIMITATIONS.md) · [Accès à Internet](docs/NETWORK.md) · [Sécurité](docs/SECURITY.md) · [Architecture](docs/ARCHITECTURE.md)
+[Avancement](docs/PROGRESS.md) · [Limites](docs/LIMITATIONS.md) · [Connecter Google](docs/GOOGLE.md) · [Accès à Internet](docs/NETWORK.md) · [Sécurité](docs/SECURITY.md) · [Architecture](docs/ARCHITECTURE.md)

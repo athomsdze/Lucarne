@@ -18,10 +18,12 @@ pub enum Kind {
     Photos,
     Neige,
     Nettoyage,
+    Mails,
+    Drive,
 }
 
 impl Kind {
-    pub const ALL: [(Kind, &str); 13] = [
+    pub const ALL: [(Kind, &str); 15] = [
         (Self::Horloge, "Horloge"),
         (Self::Mondiales, "Horloges mondiales"),
         (Self::Rebours, "Compte à rebours"),
@@ -35,6 +37,8 @@ impl Kind {
         (Self::Photos, "Photos"),
         (Self::Neige, "Boule à neige"),
         (Self::Nettoyage, "Nettoyage du PC"),
+        (Self::Mails, "Mails"),
+        (Self::Drive, "Drive"),
     ];
 
     pub fn name(self) -> &'static str {

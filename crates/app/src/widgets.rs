@@ -1,6 +1,7 @@
 //! Widgets posés sur le bureau, derrière les fenêtres.
 
 use crate::draw::Glass;
+use crate::google;
 use crate::island::{self, line};
 use crate::ui::{Act, Clean, Ctx, Panel, Ui, View, edit, font};
 use crate::world::{Stage, Timer};
@@ -272,6 +273,8 @@ impl Widget {
             Kind::Lecture => playing(ui, p.size, w, h),
             Kind::Photos => photo(ui, w, h),
             Kind::Nettoyage => cleaner(ui, p.size, w, h),
+            Kind::Mails => google::mails(ui, p.size, w, h),
+            Kind::Drive => google::drive(ui, p.size, w, h),
             Kind::Neige => {
                 if let Some((s, _)) = snow {
                     let r = ui.rect(8.0, 8.0, w - 16.0, h - 14.0);
@@ -349,11 +352,11 @@ fn clock(ui: &mut Ui, w: f32, h: f32) {
     }
 }
 
-fn header(ui: &mut Ui, t: &str) {
+pub fn header(ui: &mut Ui, t: &str) {
     ui.text(t, 16.0, 22.0, font(12.0).dim());
 }
 
-fn hint(ui: &mut Ui, w: f32, h: f32, lines: &[&str]) {
+pub fn hint(ui: &mut Ui, w: f32, h: f32, lines: &[&str]) {
     let top = h / 2.0 - (lines.len() as f32 - 1.0) * 10.0 + 8.0;
     for (i, l) in lines.iter().enumerate() {
         ui.text(
@@ -744,7 +747,7 @@ fn focus(ui: &mut Ui, size: Size, w: f32, h: f32) {
     }
 }
 
-fn bytes(v: u64) -> String {
+pub fn bytes(v: u64) -> String {
     let g = v as f64 / 1_073_741_824.0;
     if g >= 1000.0 {
         format!("{:.1} To", g / 1024.0).replace('.', ",")

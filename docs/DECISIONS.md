@@ -88,3 +88,7 @@ Le démarrage avancé et le BIOS passent par `shutdown.exe`. Le BIOS demande l'a
 ## 44. Mises à jour par GitHub
 
 Les versions sont publiées sur GitHub, avec la même signature qu'avant. Lucarne les cherche au lancement puis toutes les 30 minutes. Le dossier local de la décision 42 marche toujours.
+
+## 45. Gmail et Drive par une seule connexion Google
+
+Demande de l'auteur : plusieurs comptes, sans l'application Google Drive. OAuth plutôt qu'un mot de passe d'application, avec les droits les plus petits (gmail.metadata, drive.metadata.readonly). L'inscription chez Google appartient à chaque utilisateur : ces droits demanderaient sinon une validation payante.

@@ -1,5 +1,6 @@
 //! Ce que le PC et le monde racontent : musique, son, météo, réseau, heure.
 
+use crate::google::{Ask, Google, News};
 use core_portable::clean::{self, Report};
 use core_portable::date::Moment;
 use core_portable::ics::{self, Event};
@@ -22,7 +23,7 @@ use sys_windows::update::{self, Ready};
 use sys_windows::web::{self, Host};
 use sys_windows::window::{Wake, wake};
 use sys_windows::windows_list::Window;
-use sys_windows::{capture, history, personal, wic};
+use sys_windows::{capture, google, history, personal, wic};
 
 const WEATHER_EVERY: Duration = Duration::from_secs(30 * 60);
 /// Jamais plus d'une demande par quart d'heure, même après un échec.
@@ -48,6 +49,7 @@ pub enum Job {
     Cover(String, Option<Image>),
     /// Nouvelle version contrôlée, prête à installer.
     Update(Option<Ready>),
+    Google(News),
 }
 
 /// Miniature YouTube d'une vidéo de Stream Tube. Lent : à appeler hors du fil principal.
@@ -156,6 +158,7 @@ pub struct World {
     pub source_name: String,
     pub startup: bool,
     pub cleaner: Cleaner,
+    pub google: Google,
     stand_in: Option<StandIn>,
     glance: Glance,
     sender: Sender<Job>,
@@ -197,6 +200,7 @@ impl World {
             source_name: String::new(),
             startup: personal::starts_with_windows(),
             cleaner: Cleaner::default(),
+            google: Google::default(),
             stand_in: None,
             glance: Glance::default(),
             sender,
@@ -205,6 +209,7 @@ impl World {
         system::watch_network();
         personal::watch_privacy();
         w.measure();
+        w.google.follow(&google::load());
         w.reload(s);
         w
     }
@@ -259,6 +264,32 @@ impl World {
             let found = local.then(|| update::prepare(current)).flatten();
             Job::Update(found.or_else(|| online.then(|| update::download(current)).flatten()))
         });
+    }
+
+    /// Nouveautés des comptes Google, au plus toutes les cinq minutes.
+    pub fn look_at_google(&mut self) {
+        if self.online && self.google.due() {
+            self.work(|| Job::Google(News::Fresh(google::refresh())));
+        }
+    }
+
+    pub fn ask_google(&mut self, ask: Ask) {
+        match ask {
+            Ask::Import => self.work(|| {
+                let file = personal::choose(false);
+                Job::Google(News::Imported(file.map(|f| google::import(&f))))
+            }),
+            Ask::Connect if self.google.connecting => {}
+            Ask::Connect => {
+                self.google.connecting = true;
+                self.work(|| Job::Google(News::Connected(google::connect())));
+            }
+            Ask::Remove(email) => {
+                self.work(move || Job::Google(News::Removed(google::remove(&email))));
+            }
+            Ask::NextMail => self.google.next(true),
+            Ask::NextDrive => self.google.next(false),
+        }
     }
 
     pub fn find_city(&self, name: String) {
