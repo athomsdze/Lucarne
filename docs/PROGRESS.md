@@ -101,3 +101,8 @@ Essayé en vrai dans un profil d'essai : première installation, mise à jour pa
 
 - Dock : Windows le laissait derrière une fenêtre agrandie. Il repasse devant, et revient quand la souris touche le bas de l'écran, sur toute la largeur. Rien ne bouge en plein écran.
 - Mises à jour téléchargées depuis GitHub.
+- Essayé en vrai avec la souris : fenêtre agrandie (milieu et coin), plein écran, puis retour.
+
+## Version 1.0.6 (23 décembre 2026)
+
+- Même programme que la 1.0.5, publié pour essayer la mise à jour par GitHub.

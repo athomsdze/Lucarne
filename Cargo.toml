@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core-portable", "crates/sys-windows", "crates/app", "crates/guardian", "crates/setup", "tools/dlltool"]
 
 [workspace.package]
-version = "1.0.5"
+version = "1.0.6"
 edition = "2024"
 rust-version = "1.100"
 publish = false
