@@ -58,6 +58,8 @@ select option{background:var(--up);color:var(--ink)}
 #rows{flex:1;min-height:0}
 #tools{padding:6px 10px;border-bottom:1px solid var(--line);min-height:45px;gap:2px}
 .item{display:grid;grid-template-columns:36px minmax(0,1fr);gap:11px;padding:10px 14px 10px 11px;border-bottom:1px solid var(--line);position:relative;border-left:3px solid transparent}
+/* Ce qui est hors de l'écran n'est pas dessiné. */
+.item{content-visibility:auto;contain-intrinsic-size:auto 59px}
 .item:hover{background:var(--hot)}
 .item.on{background:var(--on)}
 .item.new .who,.item.new .what{font-weight:650;color:var(--ink)}
@@ -100,6 +102,8 @@ select option{background:var(--up);color:var(--ink)}
 .path button.over,.tile.over,.line-file.over{outline:2px solid var(--accent);outline-offset:-2px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;margin-bottom:22px}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:11px;position:relative;overflow:hidden}
+.tile{content-visibility:auto;contain-intrinsic-size:auto 52px}
+.tile:has(.pic){contain-intrinsic-size:auto 164px}
 .tile:hover,.line-file:hover{background:var(--up)}
 .tile.on,.line-file.on{border-color:var(--accent);background:var(--on)}
 .tile .cap{display:flex;gap:9px;align-items:center;padding:10px 6px 10px 12px}

@@ -1,6 +1,6 @@
 //! Ce que le PC et le monde racontent : musique, son, météo, réseau, heure.
 
-use crate::google::{Ask, Google, News};
+use crate::google::{Ask, Found, Google, News};
 use core_portable::clean::{self, Report};
 use core_portable::date::Moment;
 use core_portable::ics::{self, Event};
@@ -12,6 +12,7 @@ use core_portable::weather::{
     City, Forecast, city_path, forecast_path, read_cities, read_city, read_forecast,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -39,6 +40,8 @@ pub enum Job {
     Forecast(Option<Forecast>),
     Brightness(Option<f32>),
     Photos(Option<PathBuf>),
+    /// Photo décodée pour le widget, et son fichier.
+    Photo(Option<(Image, PathBuf)>),
     Calendar(Option<PathBuf>),
     Wallpaper(bool),
     /// Villes proposées pour ce texte.
@@ -155,6 +158,9 @@ pub struct World {
     pub photo: Option<Image>,
     photos: Vec<PathBuf>,
     photo_at: usize,
+    /// La photo montrée a fait son temps ; elle reste jusqu'à l'arrivée de la suivante.
+    photo_old: bool,
+    photo_busy: bool,
     /// Nom de l'application active.
     pub active: String,
     /// Nom de l'application qui joue.
@@ -199,6 +205,8 @@ impl World {
             photo: None,
             photos: vec![],
             photo_at: 0,
+            photo_old: false,
+            photo_busy: false,
             active: String::new(),
             source_name: String::new(),
             startup: personal::starts_with_windows(),
@@ -282,6 +290,58 @@ impl World {
         }
     }
 
+    pub fn search_drive(&mut self) {
+        let Some((query, emails)) = self.google.next_search() else {
+            return;
+        };
+        self.work(move || {
+            let (mut files, mut trouble, mut heard) = (vec![], None, false);
+            for email in emails {
+                match SESSION.search(&email, &query) {
+                    Ok(all) => {
+                        heard = true;
+                        files.extend(all.into_iter().map(|f| (email.clone(), f)));
+                    }
+                    Err(b) => trouble = Some(b),
+                }
+            }
+            files.sort_by_key(|f| std::cmp::Reverse(f.1.at));
+            Job::Google(News::Found(Found {
+                query,
+                files,
+                trouble: trouble.filter(|_| !heard),
+            }))
+        });
+    }
+
+    pub fn send_files(&mut self) {
+        let Some((to, stop)) = self.google.next_sending() else {
+            return;
+        };
+        let sender = self.sender.clone();
+        self.work(move || {
+            let all = to.files.iter().map(Path::new);
+            let total = all.clone().filter_map(crate::page::measure);
+            let total = total.map(|f| f.size).sum();
+            let (mut done, mut last) = (0, Instant::now());
+            let mut follow = |more: u64| {
+                done += more;
+                if last.elapsed() > Duration::from_millis(200) || more == 0 {
+                    last = Instant::now();
+                    let news = Job::Google(News::Sending(done, total));
+                    if sender.send(news).is_ok() {
+                        wake(Wake::Job);
+                    }
+                }
+                !stop.load(Ordering::Relaxed)
+            };
+            let mut all = all;
+            let sent =
+                all.try_for_each(|f| SESSION.upload(&to.account, f, &to.folder, &mut follow));
+            Job::Google(News::Sent(to, sent))
+        });
+    }
+
     pub fn ask_google(&mut self, ask: Ask) {
         match ask {
             Ask::Import => self.work(|| {
@@ -303,6 +363,22 @@ impl World {
             Ask::Scroll(mail, by, room) => self.google.scroll(mail, by, room),
             Ask::Remove(email) => {
                 self.work(move || Job::Google(News::Removed(google::remove(&email))));
+            }
+            Ask::Typing(on) => self.google.typing = on,
+            Ask::Typed(text) => {
+                self.google.typed(text);
+                self.search_drive();
+            }
+            Ask::Over(size) => self.google.over = size,
+            Ask::Send(to) => {
+                self.google.over = None;
+                self.google.queue.push(to);
+                self.send_files();
+            }
+            Ask::Stop => {
+                if let Some(s) = &self.google.sending {
+                    s.stop.store(true, Ordering::Relaxed);
+                }
             }
             Ask::NextMail => self.google.next(true),
             Ask::NextDrive => self.google.next(false),
@@ -523,21 +599,33 @@ impl World {
         self.now = system::now();
         self.battery = system::battery();
         if self.now.minute.is_multiple_of(5) {
-            self.photo = None;
+            self.photo_old = true;
         }
     }
 
     /// Photo du moment, lue seulement quand un widget la montre.
-    pub fn load_photo(&mut self, next: bool) {
-        if self.photo.is_some() && !next || self.photos.is_empty() {
+    pub fn load_photo(&mut self) {
+        let ready = self.photo.is_some() && !self.photo_old;
+        if ready || self.photo_busy || self.photos.is_empty() {
             return;
         }
-        for _ in 0..self.photos.len().min(8) {
-            self.photo_at = (self.photo_at + 1) % self.photos.len();
-            self.photo = wic::from_file(&self.photos[self.photo_at], PHOTO, PHOTO).ok();
-            if self.photo.is_some() {
-                return;
-            }
+        self.photo_busy = true;
+        // Quelques essais : certains fichiers peuvent être illisibles.
+        let turn = self.photos.iter().cycle().skip(self.photo_at + 1);
+        let tries: Vec<PathBuf> = turn.take(self.photos.len().min(8)).cloned().collect();
+        self.work(move || {
+            let _com = Com::new();
+            let read = |p: PathBuf| Some((wic::from_file(&p, PHOTO, PHOTO).ok()?, p));
+            Job::Photo(tries.into_iter().find_map(read))
+        });
+    }
+
+    pub fn photo_read(&mut self, found: Option<(Image, PathBuf)>) {
+        (self.photo_busy, self.photo_old) = (false, false);
+        // Le dossier a pu changer pendant la lecture.
+        let place = |p: &PathBuf| self.photos.iter().position(|q| q == p);
+        if let Some((image, at)) = found.and_then(|(i, p)| Some((i, place(&p)?))) {
+            (self.photo, self.photo_at) = (Some(image), at);
         }
     }
 

@@ -11,6 +11,8 @@ const SCOPES: [&str; 2] = [
 ];
 /// Lignes demandées par compte.
 pub const LINES: usize = 20;
+/// Genre d'un dossier, tel qu'il est affiché.
+pub const FOLDER: &str = "Dossier";
 
 /// Identité de l'application chez Google, tirée du fichier fourni par Google.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +215,8 @@ pub fn read_token(bytes: &[u8]) -> Option<Token> {
         .then_some(t)
 }
 
+/// Dit en une demande si la boîte a changé.
+pub const PROFILE_PATH: &str = "/gmail/v1/users/me/profile?fields=historyId";
 pub const INBOX_PATH: &str = "/gmail/v1/users/me/labels/INBOX";
 pub const ABOUT_PATH: &str = "/drive/v3/about?fields=user(emailAddress),storageQuota(limit,usage)";
 
@@ -234,6 +238,27 @@ pub fn files_path() -> String {
     )
 }
 
+const SHOWN: &str = "&fields=files(id,name,mimeType,webViewLink,modifiedTime)";
+
+/// Derniers dossiers utilisés, parmi ceux du compte.
+pub fn folders_path() -> String {
+    let q = "mimeType='application/vnd.google-apps.folder' and trashed=false and 'me' in owners";
+    format!(
+        "/drive/v3/files?pageSize=6&orderBy=recency%20desc&q={}{SHOWN}",
+        encode(q)
+    )
+}
+
+/// Fichiers et dossiers dont le nom contient ce texte.
+pub fn search_path(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('\'', "\\'");
+    let q = format!("name contains '{text}' and trashed=false");
+    format!(
+        "/drive/v3/files?pageSize={LINES}&orderBy=recency%20desc&q={}{SHOWN}",
+        encode(&q)
+    )
+}
+
 /// Mails non lus de la boîte de réception.
 pub fn read_unread(bytes: &[u8]) -> Option<u32> {
     #[derive(Deserialize)]
@@ -243,6 +268,16 @@ pub fn read_unread(bytes: &[u8]) -> Option<u32> {
         messages_unread: u32,
     }
     Some(serde_json::from_slice::<Reply>(bytes).ok()?.messages_unread)
+}
+
+/// Repère qui change à chaque mouvement de la boîte.
+pub fn read_history(bytes: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Reply {
+        history_id: String,
+    }
+    Some(serde_json::from_slice::<Reply>(bytes).ok()?.history_id)
 }
 
 pub fn read_list(bytes: &[u8]) -> Option<Vec<String>> {
@@ -325,6 +360,7 @@ fn read_time(t: &str) -> Option<i64> {
 
 fn kind(mime: &str) -> &'static str {
     match mime {
+        "application/vnd.google-apps.folder" => FOLDER,
         "application/vnd.google-apps.document" => "Docs",
         "application/vnd.google-apps.spreadsheet" => "Sheets",
         "application/vnd.google-apps.presentation" => "Slides",
@@ -542,5 +578,16 @@ mod tests {
         assert_eq!(when(now, Moment::from_minutes(1440 * 40 + 65)), "01:05");
         assert_eq!(when(now, Moment::from_minutes(1440 * 39)), "hier");
         assert_eq!(when(now, Moment::from_minutes(0)), "01/01");
+    }
+
+    #[test]
+    fn recherche_protegee() {
+        let id = read_history(br#"{"historyId":"987"}"#);
+        assert_eq!(id.as_deref(), Some("987"));
+        assert_eq!(read_history(b"{}"), None);
+        // Une apostrophe ne doit pas fermer le texte cherché.
+        let p = search_path("l'été \\ x");
+        assert!(p.contains(&encode("name contains 'l\\'été \\\\ x' and trashed=false")));
+        assert!(!p.contains(' '));
     }
 }

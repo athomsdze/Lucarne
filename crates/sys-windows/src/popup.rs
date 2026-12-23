@@ -7,31 +7,39 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows::Win32::Foundation::POINTL;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
     DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties,
 };
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{
+    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize,
+    RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
-use windows::Win32::UI::Shell::{
-    ABN_FULLSCREENAPP, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
-};
+use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GWLP_USERDATA,
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST,
     IDC_ARROW, LWA_ALPHA, LoadCursorW, LoadIconW, MA_NOACTIVATE, RegisterClassW, SW_HIDE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_INACTIVE,
-    WINDOWPOS, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
-    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_DISABLED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WINDOWPOS, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_WINDOWPOSCHANGING, WNDCLASSW,
+    WS_DISABLED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{PCWSTR, Ref, Result, w};
+use windows_core::implement;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -58,8 +66,11 @@ pub enum Input {
     Wheel(i32),
     Key(Key),
     Char(char),
-    /// Des fichiers viennent d'être lâchés : voir `dropped`.
-    Drop,
+    /// Des fichiers passent au-dessus, puis repartent.
+    Over(i32, i32),
+    Out,
+    /// Des fichiers viennent d'être lâchés ici : voir `dropped`.
+    Drop(i32, i32),
     /// L'utilisateur est passé à autre chose.
     Blur,
 }
@@ -120,22 +131,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
             return LRESULT(0);
         }
-        WM_DROPFILES => {
-            let mut all = vec![];
-            // SAFETY: Windows fournit une liste valide, rendue une seule fois ; chaque tampon a
-            // la taille annoncée par Windows.
-            unsafe {
-                let list = HDROP(wp.0 as *mut _);
-                for i in 0..DragQueryFileW(list, u32::MAX, None) {
-                    let mut room = vec![0u16; DragQueryFileW(list, i, None) as usize + 1];
-                    let n = DragQueryFileW(list, i, Some(&mut room)) as usize;
-                    all.push(PathBuf::from(OsString::from_wide(&room[..n])));
-                }
-                DragFinish(list);
-            }
-            DROPPED.set(all);
-            Input::Drop
-        }
         WM_RBUTTONUP => Input::Menu(x, y),
         WM_MOUSEWHEEL => Input::Wheel(i32::from((wp.0 >> 16) as i16)),
         WM_KEYDOWN => Input::Key(match wp.0 {
@@ -174,6 +169,125 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     };
     push(Event::Popup(id, input));
     LRESULT(0)
+}
+
+/// Reçoit les fichiers glissés au-dessus d'une de nos fenêtres.
+#[implement(IDropTarget)]
+struct Landing {
+    id: u32,
+    /// Ce qui passe est bien une liste de fichiers.
+    files: AtomicBool,
+    last: Mutex<(i32, i32)>,
+}
+
+/// Liste de fichiers, telle que l'Explorateur la donne.
+const FILES: FORMATETC = FORMATETC {
+    cfFormat: 15, // CF_HDROP
+    ptd: std::ptr::null_mut(),
+    dwAspect: DVASPECT_CONTENT.0,
+    lindex: -1,
+    tymed: TYMED_HGLOBAL.0 as u32,
+};
+
+fn files_of(data: &IDataObject) -> Vec<PathBuf> {
+    let mut all = vec![];
+    // SAFETY: Windows remplit une liste valide, rendue une seule fois ; chaque tampon a la taille
+    // annoncée par Windows.
+    unsafe {
+        let Ok(mut m) = data.GetData(&FILES) else {
+            return all;
+        };
+        let list = HDROP(m.u.hGlobal.0);
+        for i in 0..DragQueryFileW(list, u32::MAX, None) {
+            let mut room = vec![0u16; DragQueryFileW(list, i, None) as usize + 1];
+            let n = DragQueryFileW(list, i, Some(&mut room)) as usize;
+            all.push(PathBuf::from(OsString::from_wide(&room[..n])));
+        }
+        ReleaseStgMedium(&mut m);
+    }
+    all
+}
+
+impl Landing {
+    fn answer(&self, effect: *mut DROPEFFECT) {
+        let e = if self.files.load(Ordering::Relaxed) {
+            DROPEFFECT_COPY
+        } else {
+            DROPEFFECT_NONE
+        };
+        // SAFETY: Windows fournit une case valide pour la réponse, pendant cet appel.
+        unsafe { *effect = e };
+    }
+
+    /// Retient l'endroit ; rend vrai s'il a changé.
+    fn moved(&self, p: &POINTL) -> bool {
+        let at = (p.x, p.y);
+        self.last
+            .lock()
+            .is_ok_and(|mut l| std::mem::replace(&mut *l, at) != at)
+    }
+
+    fn say(&self, i: Input) {
+        push(Event::Popup(self.id, i));
+    }
+}
+
+impl IDropTarget_Impl for Landing_Impl {
+    fn DragEnter(
+        &self,
+        data: Ref<IDataObject>,
+        _: MODIFIERKEYS_FLAGS,
+        p: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        // SAFETY: objet et description valides pendant l'appel.
+        let files = data
+            .as_ref()
+            .is_some_and(|d| unsafe { d.QueryGetData(&FILES) }.is_ok());
+        self.files.store(files, Ordering::Relaxed);
+        self.moved(p);
+        if files {
+            self.say(Input::Over(p.x, p.y));
+        }
+        self.answer(effect);
+        Ok(())
+    }
+
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, p: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        // Windows rappelle sans cesse, même souris immobile.
+        if self.moved(p) && self.files.load(Ordering::Relaxed) {
+            self.say(Input::Over(p.x, p.y));
+        }
+        self.answer(effect);
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> Result<()> {
+        if self.files.swap(false, Ordering::Relaxed) {
+            self.say(Input::Out);
+        }
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        data: Ref<IDataObject>,
+        _: MODIFIERKEYS_FLAGS,
+        p: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        self.answer(effect);
+        if self.files.swap(false, Ordering::Relaxed) {
+            let all = data.as_ref().map(files_of).unwrap_or_default();
+            if all.is_empty() {
+                self.say(Input::Out);
+            } else {
+                DROPPED.set(all);
+                self.say(Input::Drop(p.x, p.y));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct Popup {
@@ -252,8 +366,18 @@ impl Popup {
 
     /// Des fichiers peuvent être lâchés sur cette fenêtre.
     pub fn accept_files(&self) {
-        // SAFETY: notre propre fenêtre.
-        unsafe { DragAcceptFiles(self.hwnd, true) };
+        let landing: IDropTarget = Landing {
+            id: self.id,
+            files: AtomicBool::new(false),
+            last: Mutex::default(),
+        }
+        .into();
+        // SAFETY: notre propre fenêtre, sur le fil qui la fait vivre. Un refus laisse seulement
+        // la fenêtre sans dépôt ; elle rend `landing` à sa fermeture.
+        unsafe {
+            let _ = OleInitialize(None);
+            let _ = RegisterDragDrop(self.hwnd, &landing);
+        }
     }
 
     pub fn id(&self) -> u32 {
@@ -330,8 +454,12 @@ impl Popup {
 
 impl Drop for Popup {
     fn drop(&mut self) {
-        // SAFETY: fenêtre créée par `new`, détruite une seule fois.
-        let _ = unsafe { DestroyWindow(self.hwnd) };
+        // SAFETY: fenêtre créée par `new`, détruite une seule fois. Sans dépôt accepté, le
+        // premier appel échoue sans effet.
+        unsafe {
+            let _ = RevokeDragDrop(self.hwnd);
+            let _ = DestroyWindow(self.hwnd);
+        }
     }
 }
 

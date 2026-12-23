@@ -47,7 +47,12 @@ const drive = (() => {
       go("root");
     }
     if (target.files?.length) send(target.files);
-    if (target.item) attempt(async () => see(await gdrive(S.account, "GET", `files/${enc(target.item)}?` + query({ fields: FIELDS, supportsAllDrives: "true" }))));
+    if (target.item) attempt(async () => {
+      const f = await gdrive(S.account, "GET", `files/${enc(target.item)}?` + query({ fields: FIELDS, supportsAllDrives: "true" }));
+      if (f.mimeType !== FOLDER) return see(f);
+      go("root");
+      enter(f);
+    });
   }
 
   function go(place) {

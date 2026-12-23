@@ -5,7 +5,6 @@ use crate::google::{self, Ask};
 use crate::island::{self, line};
 use crate::ui::{Act, Clean, Ctx, Panel, Ui, View, edit, font};
 use crate::world::{Stage, Timer};
-use core_portable::bridge::{Given, Target};
 use core_portable::clean::{BIN, GROUPS, size_text};
 use core_portable::date::{DAYS, MONTHS, Moment};
 use core_portable::glyphs::Glyph;
@@ -87,7 +86,11 @@ impl Widgets {
                 Some(i) => old.remove(i),
                 None => {
                     let (a, b) = p.size.px();
-                    let panel = Panel::new(Layer::Desktop, (a as f32, b as f32), x.sizes.k, EDGE)?;
+                    // Essai à la souris : devant les fenêtres ouvertes, pour ne toucher à aucune.
+                    let test =
+                        cfg!(feature = "snapshot") && std::env::var_os("LUCARNE_VIVANT").is_some();
+                    let layer = if test { Layer::Top } else { Layer::Desktop };
+                    let panel = Panel::new(layer, (a as f32, b as f32), x.sizes.k, EDGE)?;
                     if p.kind == Kind::Drive {
                         panel.popup.accept_files();
                     }
@@ -222,26 +225,45 @@ impl Widgets {
                 if !mail && w.placed.kind != Kind::Drive {
                     return Reply::Nothing;
                 }
-                let ask = Ask::Scroll(mail, -v.signum(), google::room(w.placed.size));
+                let room = x.world.google.room(mail, w.placed.size);
+                let ask = Ask::Scroll(mail, -v.signum(), room);
                 return Reply::Act(Act::Google(ask));
             }
-            Input::Drop => {
+            Input::Over(a, b) => {
+                // Ces cases remplacent le contenu tant que les fichiers sont au-dessus.
+                w.panel.input(Input::Move(a, b));
+                let size = Some(w.placed.size);
+                if x.world.google.over != size {
+                    return Reply::Act(Act::Google(Ask::Over(size)));
+                }
+                return Reply::Nothing;
+            }
+            Input::Out => {
+                w.panel.input(Input::Leave);
+                return Reply::Act(Act::Google(Ask::Over(None)));
+            }
+            Input::Drop(a, b) => {
                 let files = sys_windows::popup::dropped().into_iter();
-                // Le poids et le nom seront lus par la fenêtre.
-                let files = files.filter_map(|p| {
-                    Some(Given {
-                        path: p.to_str()?.to_owned(),
-                        name: String::new(),
-                        size: 0,
-                        folder: false,
-                    })
+                let files: Vec<String> = files
+                    .filter_map(|p| p.into_os_string().into_string().ok())
+                    .collect();
+                // Lâché avant même que les cases soient dessinées : la fenêtre demandera où.
+                let ready = x.world.google.over == Some(w.placed.size);
+                let act = w.panel.act_at(a, b).filter(|_| ready);
+                w.panel.input(Input::Leave);
+                return Reply::Act(match act {
+                    Some(Act::Google(Ask::Send(mut to))) => {
+                        to.files = files;
+                        Act::Google(Ask::Send(to))
+                    }
+                    _ => Act::Page(true, x.world.google.choose(files)),
                 });
-                let target = Target {
-                    account: x.world.google.drive_account(),
-                    files: files.collect(),
-                    ..Target::default()
-                };
-                return Reply::Act(Act::Page(true, target));
+            }
+            Input::Blur if x.world.google.typing => {
+                return Reply::Act(Act::Google(Ask::Typing(false)));
+            }
+            Input::Char(_) | Input::Key(_) if w.placed.kind == Kind::Drive => {
+                return x.world.google.key(input).map_or(Reply::Nothing, Reply::Act);
             }
             _ => {}
         }
@@ -249,7 +271,11 @@ impl Widgets {
         if let (Input::Move(..), Some((_, left))) = (input, &mut w.snow) {
             *left = left.max(6.0);
         }
-        w.panel.input(input).map_or(Reply::Nothing, Reply::Act)
+        let act = w.panel.input(input);
+        if matches!(act, Some(Act::Google(Ask::Typing(true)))) {
+            w.panel.popup.focus();
+        }
+        act.map_or(Reply::Nothing, Reply::Act)
     }
 
     pub fn frame(&mut self, x: Ctx, elapsed: f32) {

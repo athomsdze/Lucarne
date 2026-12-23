@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use sys_windows::apps::{Com, installed};
 use sys_windows::background;
-use sys_windows::google::Action;
+use sys_windows::google::{Action, Block};
 use sys_windows::popup::Input;
 use sys_windows::screen::{self, Bounds, Screen};
 use sys_windows::shell::{self, Tool};
@@ -410,13 +410,19 @@ fn desk_picture(mut dock: Dock, path: &str, kind: &str) -> Outcome<()> {
             day: now.days() + 24,
             told: false,
         }];
-        dock.world.load_photo(false);
+        dock.world.load_photo();
+        if let Ok(Job::Photo(p)) = dock.world.jobs.recv_timeout(Duration::from_secs(5)) {
+            dock.world.photo_read(p);
+        }
         dock.world.focus = Some(Timer::Paused(Duration::from_secs(1112)));
     }
     if parts.contains(&"comptes") || parts.contains(&"comptes-vides") {
         dock.world.google = crate::google::Google::default();
         if parts.contains(&"comptes") {
             dock.world.google = crate::google::example(dock.world.now);
+            for p in &parts {
+                dock.world.google.pretend(p);
+            }
         }
         dock.settings.widgets.clear();
         for kind in [Kind::Mails, Kind::Drive] {
@@ -569,6 +575,36 @@ fn desk_picture(mut dock: Dock, path: &str, kind: &str) -> Outcome<()> {
             }
         }
     };
+    if parts.contains(&"vivant") {
+        // Les vrais panneaux, à manipuler pendant ce temps, sans toucher au Lucarne installé.
+        let end = Instant::now() + Duration::from_secs(number("duree-").unwrap_or(20) as u64);
+        dock.desk.widgets.touch_all();
+        while Instant::now() < end {
+            for e in pump(false).unwrap_or_default() {
+                if let Event::Popup(id, i) = e {
+                    if !matches!(i, Input::Move(..) | Input::Over(..)) {
+                        println!("{i:?}");
+                    }
+                    dock.popup_input(id, i)?;
+                }
+                if let Event::Wake(w) = e {
+                    dock.wake(w)?;
+                }
+            }
+            let (desk, x) = dock.split();
+            desk.widgets.frame(x, 0.016);
+            wait_frame();
+        }
+        println!(
+            "message affiché : {}, en attente : {:?}",
+            dock.desk.toast.is_some(),
+            dock.messages
+                .iter()
+                .map(|m| (&m.title, &m.text))
+                .collect::<Vec<_>>()
+        );
+        return Ok(());
+    }
     let desk = &mut dock.desk;
     for p in desk.widgets.panels() {
         let (s, at) = p.picture();
@@ -1034,7 +1070,7 @@ impl Dock {
     fn sync_desk(&mut self, fresh: bool) -> Outcome<()> {
         if self.settings.widgets_on && self.settings.widgets.iter().any(|w| w.kind == Kind::Photos)
         {
-            self.world.load_photo(false);
+            self.world.load_photo();
         }
         let (desk, x) = self.split();
         desk.sync(x, fresh)?;
@@ -1187,7 +1223,11 @@ impl Dock {
     /// Installe la version prête, sans couper un jeu, une vidéo ou un minuteur.
     fn install_update(&mut self) {
         // Un mail en cours d'écriture ne doit pas être coupé.
-        if self.covered || self.world.focus.is_some() || sys_windows::page::any_open() {
+        if self.covered
+            || self.world.focus.is_some()
+            || sys_windows::page::any_open()
+            || self.world.google.sending.is_some()
+        {
             return;
         }
         if let Some(r) = self.update.take()
@@ -1230,7 +1270,7 @@ impl Dock {
             self.draw_weather();
         }
         if self.settings.widgets.iter().any(|w| w.kind == Kind::Photos) {
-            self.world.load_photo(false);
+            self.world.load_photo();
         }
         self.desk.widgets.touch_all();
         self.desk.touch_bar();
@@ -1402,6 +1442,10 @@ impl Dock {
             }
             Job::Photos(Some(dir)) => self.edit(|s| s.photos = Some(dir))?,
             Job::Calendar(Some(file)) => self.edit(|s| s.calendar = Some(file))?,
+            Job::Photo(found) => {
+                self.world.photo_read(found);
+                self.desk.widgets.touch(&[Kind::Photos]);
+            }
             Job::Photos(None) | Job::Calendar(None) => {}
             Job::Wallpaper(ok) => {
                 if ok {
@@ -1681,6 +1725,8 @@ impl Dock {
                 self.desk.touch_panels();
             }
             Act::Page(drive, target) => {
+                self.world.google.over = None;
+                self.desk.widgets.touch(&[Kind::Drive]);
                 self.desk.close();
                 crate::page::open(drive, &target);
             }
@@ -1721,6 +1767,48 @@ impl Dock {
                     Ok(email) => self.say("Compte ajouté", email),
                     Err(f) => self.say("Compte non ajouté", google::failure(f).into()),
                 }
+            }
+            News::Found(f) => {
+                self.world.google.found(f);
+                self.world.search_drive();
+                self.desk.widgets.touch(&[Kind::Drive]);
+                return;
+            }
+            News::Sending(done, total) => {
+                if let Some(s) = &mut self.world.google.sending {
+                    (s.done, s.total) = (done, total);
+                }
+                self.desk.widgets.touch(&[Kind::Drive]);
+                return;
+            }
+            News::Sent(to, done) => {
+                self.world.google.sending = None;
+                self.world.send_files();
+                match done {
+                    Ok(()) => {
+                        let target = Target {
+                            account: to.account,
+                            item: if to.folder == "root" {
+                                String::new()
+                            } else {
+                                to.folder
+                            },
+                            ..Target::default()
+                        };
+                        let text = format!("Rangé dans {}", to.name);
+                        self.say_drive("Envoi terminé", text, ("Ouvrir", Act::Page(true, target)));
+                    }
+                    Err(Block::Stopped) => {}
+                    Err(b) => {
+                        let why = crate::page::trouble(b).to_owned();
+                        let go = ("Voir mes comptes", Act::Accounts);
+                        self.say_drive("Envoi impossible", why, go);
+                    }
+                }
+                self.world.google.stale();
+                self.google_due();
+                self.desk.widgets.touch(&[Kind::Drive]);
+                return;
             }
             News::Removed(true) => {}
             News::Removed(false) => {
@@ -1766,6 +1854,17 @@ impl Dock {
         self.google_due();
         self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
         self.desk.touch_panels();
+    }
+
+    fn say_drive(&mut self, title: &str, text: String, button: (&'static str, Act)) {
+        self.messages.push(Message {
+            title: title.into(),
+            text,
+            icon: None,
+            glyph: Glyph::Drive,
+            button: Some(button),
+        });
+        self.next_message();
     }
 
     fn announce_mail(&mut self, new: &[(String, Mail)]) {

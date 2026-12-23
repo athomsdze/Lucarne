@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
@@ -26,6 +26,11 @@ const SAFE: &str = "google.dat";
 /// Temps laissé pour finir dans le navigateur.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 const MAX: usize = 512 * 1024;
+
+/// Repère, mails non lus et derniers mails d'une boîte.
+type Seen = (String, u32, Vec<Mail>);
+/// Dernier relevé de chaque boîte : inutile de relire vingt mails quand rien n'a changé.
+static BOXES: LazyLock<Mutex<HashMap<String, Seen>>> = LazyLock::new(Mutex::default);
 
 /// Un seul changement du coffre à la fois.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -53,6 +58,8 @@ pub struct Fresh {
     pub unread: Option<u32>,
     pub mails: Option<Vec<Mail>>,
     pub files: Option<Vec<File>>,
+    /// Derniers dossiers utilisés.
+    pub folders: Option<Vec<File>>,
     pub space: Option<Space>,
 }
 
@@ -269,6 +276,9 @@ impl Session {
         if let Ok(mut all) = self.open.lock() {
             all.clear();
         }
+        if let Ok(mut boxes) = BOXES.lock() {
+            boxes.clear();
+        }
     }
 
     fn token(&self, email: &str) -> Result<String, Block> {
@@ -345,6 +355,14 @@ impl Session {
             200..=299 => Ok(()),
             _ => Err(Block::Offline),
         }
+    }
+
+    /// Fichiers et dossiers dont le nom contient ce texte.
+    pub fn search(&self, email: &str, what: &str) -> Result<Vec<File>, Block> {
+        let path = text::search_path(what);
+        let (status, body) = self.api(email, Service::Drive, "GET", &path, (JSON, &[]), MAX)?;
+        let all = text::read_files(&body).filter(|_| status == 200);
+        all.ok_or(Block::Offline)
     }
 
     /// Envoie un fichier ou un dossier entier. `progress` reçoit les octets partis et rend `false`
@@ -599,16 +617,31 @@ fn look(client: &Client, key: &Key) -> Fresh {
             .filter(|r| r.0 == 200)
             .map(|r| r.1)
     };
-    out.unread = read(Host::Mail, text::INBOX_PATH).and_then(|b| text::read_unread(&b));
-    out.mails = read(Host::Mail, &text::list_path())
-        .and_then(|b| text::read_list(&b))
-        .map(|ids| {
-            let one = |id: &String| read(Host::Mail, &text::mail_path(id));
-            ids.iter()
-                .filter_map(|id| text::read_mail(&one(id)?))
-                .collect()
-        });
+    // Lu en premier : un mail arrivé pendant la lecture sera vu au relevé suivant.
+    let mark = read(Host::Mail, text::PROFILE_PATH).and_then(|b| text::read_history(&b));
+    let known = BOXES.lock().ok().and_then(|b| b.get(&key.email).cloned());
+    match known.filter(|k| mark.as_ref() == Some(&k.0)) {
+        Some((_, unread, mails)) => (out.unread, out.mails) = (Some(unread), Some(mails)),
+        None => {
+            out.unread = read(Host::Mail, text::INBOX_PATH).and_then(|b| text::read_unread(&b));
+            let ids = read(Host::Mail, &text::list_path()).and_then(|b| text::read_list(&b));
+            let one = |id: &String| text::read_mail(&read(Host::Mail, &text::mail_path(id))?);
+            let mut whole = true;
+            out.mails = ids.map(|ids| {
+                let all: Vec<Mail> = ids.iter().filter_map(one).collect();
+                whole = all.len() == ids.len();
+                all
+            });
+            // Une lecture incomplète sera refaite.
+            if let (Some(mark), Some(unread), Some(mails), true, Ok(mut boxes)) =
+                (mark, out.unread, &out.mails, whole, BOXES.lock())
+            {
+                boxes.insert(key.email.clone(), (mark, unread, mails.clone()));
+            }
+        }
+    }
     out.files = read(Host::Drive, &text::files_path()).and_then(|b| text::read_files(&b));
+    out.folders = read(Host::Drive, &text::folders_path()).and_then(|b| text::read_files(&b));
     let about = read(Host::Drive, text::ABOUT_PATH).and_then(|b| text::read_about(&b));
     out.space = about.map(|a| a.1);
     out

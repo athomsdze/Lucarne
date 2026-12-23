@@ -47,6 +47,8 @@ pub enum Glyph {
     Drive,
     Star,
     Trash,
+    Folder,
+    Upload,
 }
 
 impl Glyph {
@@ -91,6 +93,8 @@ impl Glyph {
             Self::Star => {
                 "M10 3l2.1 4.5l4.9 0.6l-3.6 3.4l0.9 4.9l-4.3 -2.4l-4.3 2.4l0.9 -4.9l-3.6 -3.4l4.9 -0.6z"
             }
+            Self::Folder => "M3 15.5V5h5l1.8 2H17v8.5z",
+            Self::Upload => "M10 13V4M6.5 7.5L10 4l3.5 3.5M4 13v3h12v-3",
             Self::Trash => {
                 "M4 5.5h12M8 5.5V3.5h4V5.5M5.5 5.5l0.8 11h7.4l0.8 -11M8.5 8.5V13.5M11.5 8.5V13.5"
             }

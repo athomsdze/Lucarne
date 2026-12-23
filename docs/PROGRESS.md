@@ -118,3 +118,11 @@ Essayé en vrai dans un profil d'essai : première installation, mise à jour pa
 - Fenêtre Drive : glisser-déposer avec choix du dossier, aperçu, téléchargement, déplacement, nouveau nom, favoris, corbeille, lien.
 - Widgets : molette, boutons favori et corbeille au survol, dépôt de fichiers sur Drive, message à l'arrivée d'un mail.
 - Vérifié : tests automatiques, vraies fenêtres avec des données inventées, vrai glisser-déposer depuis l'Explorateur. Pas encore essayé avec un vrai compte Google.
+
+## Version 1.3.0
+
+- Widget Drive refait : recherche tapée dans le widget, zone de dépôt, derniers dossiers, place utilisée et place libre.
+- Pendant un glisser-déposer, une case par dossier ; l'envoi se fait dans le widget, avec sa progression et un bouton d'arrêt.
+- Vérifié : tests automatiques, vraie saisie au clavier et vrai glisser-déposer depuis l'Explorateur, avec des comptes inventés.
+- Optimisations : relevé Gmail en une demande quand la boîte n'a pas changé, photos décodées hors du fil d'affichage, éléments hors écran non dessinés dans les grandes fenêtres, mémoire des aperçus rendue à la fermeture.
+- Corrections : messages gardés tant que la page s'ouvre, fenêtre figée qui ne bloque plus Lucarne, longues listes de fichiers lâchées sur le widget.

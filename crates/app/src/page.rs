@@ -30,15 +30,30 @@ fn title(drive: bool) -> &'static str {
 
 /// Ouvre la fenêtre depuis le bureau, ou réveille celle déjà ouverte.
 pub fn open(drive: bool, target: &Target) {
-    if page::hand_over(title(drive), &target.write()) {
+    let text = target.write();
+    if page::hand_over(title(drive), &text) {
         return;
     }
     if let Ok(me) = std::env::current_exe() {
         let mode = if drive { "--drive" } else { "--mails" };
+        // Windows limite la longueur d'une commande : une longue liste suit à part.
+        let long = text.len() > 8000;
+        let mut start = std::process::Command::new(me);
+        start.arg(mode);
+        if !long {
+            start.arg(&text);
+        }
         // Un échec laisse simplement le widget tel quel.
-        let _ = std::process::Command::new(me)
-            .args([mode, &target.write()])
-            .spawn();
+        if start.spawn().is_ok() && long {
+            thread::spawn(move || {
+                for _ in 0..40 {
+                    thread::sleep(Duration::from_millis(250));
+                    if page::hand_over(title(drive), &text) {
+                        break;
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -70,7 +85,8 @@ struct Room {
     light: bool,
     accent: String,
     session: Session,
-    target: Mutex<Target>,
+    /// Ce qu'il faut montrer, tant que la page ne l'a pas demandé.
+    target: Mutex<Option<Target>>,
     /// Fichiers que l'utilisateur a lui-même donnés à la fenêtre : seuls ceux-là partent.
     given: Mutex<HashSet<String>>,
     /// Fichiers reçus par cette fenêtre : seuls ceux-là s'ouvrent.
@@ -101,7 +117,7 @@ pub fn run(drive: bool, target: Option<&str>) -> Result<(), Box<dyn std::error::
         stopped: Mutex::default(),
     });
     if let Ok(mut t) = room.target.lock() {
-        *t = room.welcome(target);
+        *t = Some(room.welcome(target));
     }
     let [left, top, right, bottom] = area.work;
     let (w, h) = (right - left, bottom - top);
@@ -136,7 +152,14 @@ impl Room {
         if let Some(other) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
             if let Some(t) = Target::read(other) {
                 let me = self.clone();
-                thread::spawn(move || post(me.welcome(t).event()));
+                thread::spawn(move || {
+                    let t = me.welcome(t);
+                    // La page s'ouvre encore : elle le recevra avec sa première réponse.
+                    match me.target.lock().as_deref_mut() {
+                        Ok(Some(first)) => *first = t,
+                        _ => post(t.event()),
+                    }
+                });
             }
             return;
         }
@@ -184,7 +207,7 @@ impl Room {
             Order::Hello { id } => {
                 let emails: Vec<String> = emails();
                 let mode = if self.drive { "drive" } else { "mails" };
-                let target = self.target.lock().map(|mut t| std::mem::take(&mut *t));
+                let target = self.target.lock().ok().and_then(|mut t| t.take());
                 let target = target.unwrap_or_default();
                 let text = bridge::hello(mode, &emails, &target, self.light, &self.accent);
                 (id, Ok((200, text)))
@@ -304,7 +327,7 @@ fn emails() -> Vec<String> {
 }
 
 /// Nom et poids d'un fichier, ou d'un dossier avec tout son contenu.
-fn measure(path: &Path) -> Option<Given> {
+pub fn measure(path: &Path) -> Option<Given> {
     fn weight(p: &Path) -> u64 {
         let Ok(m) = std::fs::symlink_metadata(p) else {
             return 0;

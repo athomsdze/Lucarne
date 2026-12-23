@@ -365,6 +365,7 @@ async function download(account, path, name, attachment) {
 
 /// Montre une image, un PDF, un texte, un son ou une vidéo. `load` rend les octets.
 function preview(name, mime, load, extra) {
+  let url = "";
   return dialog("see", (box, close) => {
     const pane = h("div", { class: "pane" }, h("div", { class: "dim" }, "Chargement…"));
     box.append(h("div", { class: "row" }, h("h3", { class: "grow cut" }, name), extra, tool("close", "Fermer", () => close())), pane);
@@ -373,13 +374,15 @@ function preview(name, mime, load, extra) {
         if (mime.startsWith("text/") || mime === "application/json") {
           return pane.replaceChildren(h("pre", null, new TextDecoder().decode(bytes.subarray(0, 400000))));
         }
-        const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        // Fermé pendant le chargement : rien à garder.
+        if (!box.isConnected) return;
+        url = URL.createObjectURL(new Blob([bytes], { type: mime }));
         const tag = mime === "application/pdf" ? "iframe" : mime.startsWith("video/") ? "video" : mime.startsWith("audio/") ? "audio" : "img";
         pane.replaceChildren(h(tag, { src: url, controls: tag !== "img" && tag !== "iframe", title: name, alt: tag === "img" ? name : null }));
       },
       (e) => pane.replaceChildren(h("div", { class: "dim" }, e.text || "Aperçu impossible."))
     );
-  });
+  }).then(() => url && URL.revokeObjectURL(url));
 }
 // Un SVG peut contenir des scripts : il n'est pas montré.
 const viewable = (mime) => /^(image\/(png|jpe?g|gif|webp|bmp|avif)|application\/pdf|application\/json|text\/|video\/(mp4|webm)|audio\/)/.test(mime);

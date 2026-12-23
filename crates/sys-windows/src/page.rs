@@ -31,10 +31,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, FindWindowW, GetClientRect, GetForegroundWindow, GetMessageW, IDC_ARROW,
     IsIconic, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MSG, MessageBoxW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-    WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_MOVE, WM_SETFOCUS, WM_SIZE,
-    WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED,
+    WM_MOVE, WM_SETFOCUS, WM_SIZE, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{
     BOOL, Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Result, s, w,
@@ -520,7 +520,9 @@ impl IOnMessage_Impl for OnMessage_Impl {
             };
             (text, a.cast::<IMessage2>().map(|a| paths(&a)))
         };
-        READY.set(true);
+        if !READY.replace(true) {
+            signal(WM_POST);
+        }
         // Sorti le temps de l'appel : le programme peut répondre aussitôt.
         if let Some(mut f) = LISTENER.take() {
             f(text, files.unwrap_or_default());
@@ -577,7 +579,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 let _ = SetWindowPos(h, None, r.left, r.top, wide, tall, flags);
             }
         }
-        WM_POST => {
+        // Rien ne part avant que la page écoute.
+        WM_POST if READY.get() => {
             let all = QUEUE.lock().map(|mut q| std::mem::take(&mut *q));
             OPEN.with_borrow(|o| {
                 for json in all.unwrap_or_default() {
@@ -812,7 +815,11 @@ pub fn hand_over(title: &str, text: &str) -> bool {
             lpData: text.as_ptr().cast_mut().cast(),
         };
         let lp = LPARAM((&raw const data) as isize);
-        SendMessageW(h, WM_COPYDATA, Some(WPARAM(0)), Some(lp)).0 == 1
+        // Une fenêtre figée ne doit pas figer Lucarne.
+        let mut done = 0;
+        let flags = SMTO_ABORTIFHUNG;
+        SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), lp, flags, 3000, Some(&mut done));
+        done == 1
     }
 }
 

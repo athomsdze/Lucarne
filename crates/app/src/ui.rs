@@ -535,6 +535,14 @@ impl Panel {
         self.zone_at(self.local(x, y)).is_some()
     }
 
+    /// Ce que ferait un clic à cet endroit.
+    pub fn act_at(&self, x: i32, y: i32) -> Option<Act> {
+        match &self.zones[self.zone_at(self.local(x, y))?].hit {
+            Hit::Click(a) => Some(a.clone()),
+            _ => None,
+        }
+    }
+
     fn slide(&self) -> Option<Act> {
         let z = self.zones.get(self.pressed?)?;
         let Hit::Slide(make) = &z.hit else {
@@ -651,7 +659,7 @@ impl Panel {
         } else {
             1.0
         };
-        if cfg!(feature = "snapshot") {
+        if cfg!(feature = "snapshot") && std::env::var_os("LUCARNE_VIVANT").is_none() {
             // Les images de contrôle ne doivent rien montrer à l'écran.
             return;
         }
