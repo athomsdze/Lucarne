@@ -1769,9 +1769,10 @@ impl Dock {
                 }
             }
             News::Found(f) => {
+                let mail = f.mail;
                 self.world.google.found(f);
-                self.world.search_drive();
-                self.desk.widgets.touch(&[Kind::Drive]);
+                self.world.search_google(mail);
+                self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
                 return;
             }
             News::Sending(done, total) => {
@@ -1829,12 +1830,14 @@ impl Dock {
                     }
                     (_, Ok(())) => {}
                     (_, Err(b)) => {
+                        self.world.google.forget_mails();
                         let why = crate::page::trouble(b).to_owned();
                         let go = ("Voir mes comptes", Act::Accounts);
                         self.say_mail("Action impossible".into(), why, go);
                     }
                 }
                 self.world.google.stale();
+                self.world.search_google(true);
                 self.google_due();
                 return;
             }

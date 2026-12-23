@@ -357,6 +357,27 @@ impl Session {
         }
     }
 
+    /// Mails trouvés par Gmail, un par conversation, les plus récents d'abord.
+    pub fn search_mails(&self, email: &str, what: &str) -> Result<Vec<Mail>, Block> {
+        let get = |path: &str| {
+            let (status, body) = self.api(email, Service::Mail, "GET", path, (JSON, &[]), MAX)?;
+            (status == 200).then_some(body).ok_or(Block::Offline)
+        };
+        let ids = text::read_list(&get(&text::search_mail_path(what))?).ok_or(Block::Offline)?;
+        // Ensemble : dix lectures l'une après l'autre se feraient attendre.
+        let mut all: Vec<Mail> = std::thread::scope(|s| {
+            let one = |id: &String| text::read_mail(&get(&text::mail_path(id)).ok()?);
+            let jobs: Vec<_> = ids.iter().map(|id| s.spawn(move || one(id))).collect();
+            jobs.into_iter()
+                .filter_map(|j| j.join().ok().flatten())
+                .collect()
+        });
+        all.sort_by_key(|m| std::cmp::Reverse(m.at));
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|m| seen.insert(m.thread.clone()));
+        Ok(all)
+    }
+
     /// Fichiers et dossiers dont le nom contient ce texte.
     pub fn search(&self, email: &str, what: &str) -> Result<Vec<File>, Block> {
         let path = text::search_path(what);

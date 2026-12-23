@@ -45,9 +45,11 @@ pub enum Ask {
     /// Molette : mails ou Drive, sens, nombre de lignes visibles.
     Scroll(bool, i32, usize),
     Remove(String),
-    /// La recherche du widget Drive prend ou rend le clavier.
-    Typing(bool),
-    Typed(String),
+    /// La recherche des mails, ou du Drive, prend ou rend le clavier.
+    Typing(bool, bool),
+    Typed(bool, String),
+    /// Ferme la recherche des mails, ou du Drive.
+    Leave(bool),
     /// Des fichiers passent au-dessus du widget Drive de cette taille.
     Over(Option<Size>),
     Send(Place),
@@ -74,10 +76,14 @@ pub struct Sending {
     pub stop: Arc<AtomicBool>,
 }
 
+#[derive(Default)]
 pub struct Found {
+    /// Recherche des mails, ou du Drive.
+    pub mail: bool,
     pub query: String,
     /// Compte et fichier.
     pub files: Vec<(String, File)>,
+    pub mails: Vec<(String, Mail)>,
     /// Aucun compte n'a pu répondre.
     pub trouble: Option<Block>,
 }
@@ -94,6 +100,26 @@ pub enum News {
     Fresh(Vec<Fresh>),
 }
 
+/// Recherche d'un widget.
+#[derive(Default)]
+struct Search {
+    typing: bool,
+    query: String,
+    found: Option<Found>,
+    searching: bool,
+}
+
+impl Search {
+    fn wanted(&self) -> &str {
+        self.query.trim()
+    }
+
+    /// Le widget montre des résultats.
+    fn looking(&self) -> bool {
+        self.wanted().chars().count() >= 2
+    }
+}
+
 #[derive(Default)]
 pub struct Google {
     pub client: bool,
@@ -108,10 +134,8 @@ pub struct Google {
     /// Première ligne montrée.
     mail_at: usize,
     drive_at: usize,
-    pub typing: bool,
-    query: String,
-    found: Option<Found>,
-    searching: bool,
+    /// Recherche du Drive, puis des mails.
+    search: [Search; 2],
     pub over: Option<Size>,
     pub sending: Option<Sending>,
     pub queue: Vec<Place>,
@@ -146,8 +170,26 @@ impl Google {
         self.asked = None;
     }
 
+    /// Les mails trouvés ne sont plus sûrs : ils seront relus.
+    pub fn forget_mails(&mut self) {
+        self.search[1].found = None;
+    }
+
     /// Montre le résultat tout de suite, sans attendre Google.
     pub fn act(&mut self, account: &str, thread: &str, action: Action) {
+        let search = &mut self.search[1];
+        if let Some(f) = &mut search.found {
+            match action {
+                Action::Trash => f.mails.retain(|(_, m)| m.thread != thread),
+                Action::Star(on) => f
+                    .mails
+                    .iter_mut()
+                    .filter(|m| m.1.thread == thread)
+                    .for_each(|m| m.1.starred = on),
+                // Il peut revenir dans les résultats : ils seront relus.
+                Action::Untrash => search.found = None,
+            }
+        }
         let Some(a) = self.accounts.iter_mut().find(|a| a.email == account) else {
             return;
         };
@@ -168,8 +210,12 @@ impl Google {
             true => a.mails.as_ref().map_or(0, Vec::len),
             false => a.files.as_ref().map_or(0, Vec::len),
         };
-        let all: usize = if !mail && self.looking() {
-            self.results(of).count()
+        let all: usize = if self.looking(mail) {
+            if mail {
+                self.letters(of).count()
+            } else {
+                self.results(of).count()
+            }
         } else {
             self.shown(of).map(|a| count(a.1)).sum()
         };
@@ -186,79 +232,110 @@ impl Google {
     /// Nombre de lignes visibles.
     pub fn room(&self, mail: bool, size: Size) -> usize {
         match (size, mail) {
+            (Size::S, true) if self.looking(true) => 3,
             (Size::S, _) => 0,
             (Size::M, true) => 3,
             (Size::L, true) => 8,
             (Size::M, false) => 2,
-            (Size::L, false) if self.looking() => 6,
+            (Size::L, false) if self.looking(false) => 6,
             (Size::L, false) => 3,
         }
     }
 
-    fn wanted(&self) -> &str {
-        self.query.trim()
+    fn looking(&self, mail: bool) -> bool {
+        self.search[usize::from(mail)].looking()
     }
 
-    /// Le widget Drive montre des résultats.
-    fn looking(&self) -> bool {
-        self.wanted().chars().count() >= 2
+    pub fn typing(&self, mail: bool) -> bool {
+        self.search[usize::from(mail)].typing
     }
 
-    fn results(&self, of: usize) -> impl Iterator<Item = (usize, &File)> {
+    pub fn type_in(&mut self, mail: bool, on: bool) {
+        self.search[usize::from(mail)].typing = on;
+    }
+
+    /// Trouvailles d'une recherche, pour les comptes montrés.
+    fn hits<'a, T: 'a>(
+        &'a self,
+        of: usize,
+        mail: bool,
+        pick: fn(&Found) -> &[(String, T)],
+    ) -> impl Iterator<Item = (usize, &'a T)> {
         // Pendant la frappe, les résultats du texte précédent restent.
-        let all = self.found.iter().filter(|_| self.looking());
-        all.flat_map(|f| &f.files).filter_map(move |(email, f)| {
+        let s = &self.search[usize::from(mail)];
+        let all = s.found.iter().filter(|_| s.looking());
+        all.flat_map(pick).filter_map(move |(email, one)| {
             let i = self.accounts.iter().position(|a| a.email == *email)?;
-            (of == 0 || of == i + 1).then_some((i, f))
+            (of == 0 || of == i + 1).then_some((i, one))
         })
     }
 
+    fn letters(&self, of: usize) -> impl Iterator<Item = (usize, &Mail)> {
+        self.hits(of, true, |f| &f.mails)
+    }
+
+    fn results(&self, of: usize) -> impl Iterator<Item = (usize, &File)> {
+        self.hits(of, false, |f| &f.files)
+    }
+
     /// Touche frappée dans la recherche.
-    pub fn key(&self, input: Input) -> Option<Act> {
-        let mut text = self.query.clone();
+    pub fn key(&self, mail: bool, input: Input) -> Option<Act> {
+        if !self.typing(mail) {
+            return None;
+        }
+        let mut text = self.search[usize::from(mail)].query.clone();
         match input {
             Input::Char(c) if text.chars().count() < 60 => text.push(c),
             Input::Key(Key::Backspace) => {
                 text.pop()?;
             }
             Input::Key(Key::Escape) if text.is_empty() => {
-                return Some(Act::Google(Ask::Typing(false)));
+                return Some(Act::Google(Ask::Typing(mail, false)));
             }
             Input::Key(Key::Escape) => text.clear(),
+            Input::Key(Key::Enter) if mail => {
+                let (i, m) = self.letters(self.mail_of).next()?;
+                return Some(Act::Page(false, target(&self.accounts[i].email, &m.thread)));
+            }
             Input::Key(Key::Enter) => {
                 let (i, f) = self.results(self.drive_of).next()?;
                 return Some(Act::Page(true, target(&self.accounts[i].email, &f.id)));
             }
             _ => return None,
         }
-        Some(Act::Google(Ask::Typed(text)))
+        Some(Act::Google(Ask::Typed(mail, text)))
     }
 
     /// Note le texte ; rend ce qu'il faut demander à Google, une seule demande à la fois.
-    pub fn typed(&mut self, text: String) {
-        (self.query, self.drive_at) = (text, 0);
-        if !self.looking() {
-            self.found = None;
+    pub fn typed(&mut self, mail: bool, text: String) {
+        if mail {
+            self.mail_at = 0;
+        } else {
+            self.drive_at = 0;
+        }
+        let s = &mut self.search[usize::from(mail)];
+        s.query = text;
+        if !s.looking() {
+            s.found = None;
         }
     }
 
-    pub fn next_search(&mut self) -> Option<(String, Vec<String>)> {
-        let known = self
-            .found
-            .as_ref()
-            .is_some_and(|f| f.query == self.wanted());
-        if self.searching || known || !self.looking() {
+    pub fn next_search(&mut self, mail: bool) -> Option<(String, Vec<String>)> {
+        let s = &mut self.search[usize::from(mail)];
+        let known = s.found.as_ref().is_some_and(|f| f.query == s.wanted());
+        if s.searching || known || !s.looking() {
             return None;
         }
-        self.searching = true;
+        s.searching = true;
         let who = self.accounts.iter().filter(|a| !a.expired);
-        Some((self.wanted().into(), who.map(|a| a.email.clone()).collect()))
+        Some((s.wanted().into(), who.map(|a| a.email.clone()).collect()))
     }
 
     pub fn found(&mut self, f: Found) {
-        self.searching = false;
-        if self.looking() {
-            self.found = Some(f);
+        let s = &mut self.search[usize::from(f.mail)];
+        s.searching = false;
+        if s.looking() {
+            s.found = Some(f);
         }
     }
 
@@ -408,20 +485,26 @@ fn top(ui: &mut Ui, title: &str, of: usize, next: Ask, w: f32, h: f32) -> Option
         let ink = ui.ink;
         ui.fill(10.0, 9.0, 84.0, 26.0, 6.0, ink, 0.08);
     }
+    // Le bouton de recherche des mails tient au bout de la ligne.
+    let end = if next == Ask::NextMail && w >= 200.0 {
+        w - 40.0
+    } else {
+        w - 16.0
+    };
     if g.accounts.len() > 1 {
         let name = match of.checked_sub(1).and_then(|i| g.accounts.get(i)) {
             Some(a) => a.email.as_str(),
             None if w < 200.0 => "Tous",
             None => "Tous les comptes",
         };
-        let room = w - 110.0;
+        let room = end - 94.0;
         let wide = if of > 0 {
             let ink = tint(of - 1);
-            ui.text(name, w - 16.0, 22.0, font(12.0).right().max(room).ink(ink))
+            ui.text(name, end, 22.0, font(12.0).right().max(room).ink(ink))
         } else {
-            ui.text(name, w - 16.0, 22.0, font(12.0).right().max(room).dim())
+            ui.text(name, end, 22.0, font(12.0).right().max(room).dim())
         };
-        let left = w - 24.0 - wide;
+        let left = end - 8.0 - wide;
         if ui.zone(left, 9.0, wide + 16.0, 26.0, Act::Google(next)) {
             let ink = ui.ink;
             ui.fill(left, 9.0, wide + 16.0, 26.0, 6.0, ink, 0.08);
@@ -511,9 +594,26 @@ fn lines(ui: &mut Ui, all: &[Line], many: bool, w: f32, top: f32, step: f32) {
 pub fn mails(ui: &mut Ui, size: Size, w: f32, h: f32) {
     let g = &ui.x.world.google;
     let of = g.mail_of;
-    if top(ui, "Mails", of, Ask::NextMail, w, h).is_none() {
+    let looking = g.looking(true);
+    // La recherche prend la place du titre.
+    let open = !g.accounts.is_empty() && (g.typing(true) || looking);
+    if open {
+        search_field(ui, true, 7.0, w);
+    } else if top(ui, "Mails", of, Ask::NextMail, w, h).is_none() {
         return;
     }
+    if looking {
+        let line = |(i, m)| mail_line(g, i, m);
+        let all: Vec<Line> = g.letters(of).map(line).collect();
+        if all.is_empty() {
+            nothing(ui, true, w, (h + 38.0) / 2.0);
+        } else {
+            let many = g.accounts.len() > 1;
+            part(ui, all, g.mail_at, g.room(true, size), many, w, 57.0);
+        }
+        return;
+    }
+    let find = Act::Google(Ask::Typing(true, true));
     let read = g.shown(of).any(|a| a.1.unread.is_some());
     let unread: u32 = g.shown(of).filter_map(|a| a.1.unread).sum();
     if size == Size::S {
@@ -540,9 +640,15 @@ pub fn mails(ui: &mut Ui, size: Size, w: f32, h: f32) {
         if let Some(m) = last.max_by_key(|m| m.at) {
             ui.text(&m.from, 16.0, 142.0, font(12.0).dim().max(w - 30.0));
         }
+        if !open {
+            ui.round(Glyph::Search, w - 27.0, 60.0, 30.0, find);
+        }
         return;
     }
-    if read && unread > 0 {
+    if !open {
+        ui.round(Glyph::Search, w - 23.0, 22.0, 28.0, find);
+    }
+    if read && unread > 0 && !open {
         let accent = ui.x.theme.accent;
         ui.text(
             &unread.to_string(),
@@ -553,15 +659,7 @@ pub fn mails(ui: &mut Ui, size: Size, w: f32, h: f32) {
     }
     let mut all: Vec<Line> = Vec::new();
     for (i, a) in g.shown(of) {
-        all.extend(a.mails.iter().flatten().map(|m| Line {
-            account: i,
-            title: &m.from,
-            note: m.subject.clone(),
-            at: m.at,
-            strong: m.unread,
-            act: Act::Page(false, target(&a.email, &m.thread)),
-            mail: Some((&m.thread, m.starred)),
-        }));
+        all.extend(a.mails.iter().flatten().map(|m| mail_line(g, i, m)));
     }
     list(
         ui,
@@ -570,6 +668,32 @@ pub fn mails(ui: &mut Ui, size: Size, w: f32, h: f32) {
         ["Boîte vide", "Je lis tes mails…"],
         { g.shown(of).any(|a| a.1.mails.is_some()) },
     );
+}
+
+fn mail_line<'a>(g: &Google, account: usize, m: &'a Mail) -> Line<'a> {
+    Line {
+        account,
+        title: &m.from,
+        note: m.subject.clone(),
+        at: m.at,
+        strong: m.unread,
+        act: Act::Page(false, target(&g.accounts[account].email, &m.thread)),
+        mail: Some((&m.thread, m.starred)),
+    }
+}
+
+/// Recherche en cours ou sans résultat.
+fn nothing(ui: &mut Ui, mail: bool, w: f32, y: f32) {
+    let s = &ui.x.world.google.search[usize::from(mail)];
+    let text = match &s.found {
+        Some(f) if f.query == s.wanted() => match f.trouble {
+            Some(b) => crate::page::trouble(b).to_owned(),
+            None if w < 200.0 => "Rien trouvé".into(),
+            None => format!("Rien trouvé pour « {} »", s.wanted()),
+        },
+        _ => "Je cherche…".into(),
+    };
+    ui.text(&text, w / 2.0, y, font(12.5).center().dim().max(w - 32.0));
 }
 
 fn target(account: &str, item: &str) -> Target {
@@ -752,46 +876,43 @@ fn folders(g: &Google, of: usize) -> impl Iterator<Item = (usize, &File)> {
     })
 }
 
-fn search_field(ui: &mut Ui, w: f32) {
-    let g = &ui.x.world.google;
+/// Champ de recherche, dont `y` est le haut.
+fn search_field(ui: &mut Ui, mail: bool, y: f32, w: f32) {
+    let s = &ui.x.world.google.search[usize::from(mail)];
     let (ink, accent) = (ui.ink, ui.x.theme.accent);
-    let hot = ui.zone(12.0, 36.0, w - 24.0, 30.0, Act::Google(Ask::Typing(true)));
-    ui.fill(
-        12.0,
-        36.0,
-        w - 24.0,
-        30.0,
-        8.0,
-        ink,
-        if hot || g.typing { 0.12 } else { 0.07 },
-    );
-    ui.glyph(Glyph::Search, 27.0, 51.0, 14.0, 0.7);
+    let middle = y + 15.0;
+    let act = Act::Google(Ask::Typing(mail, true));
+    let hot = ui.zone(12.0, y, w - 24.0, 30.0, act);
+    let alpha = if hot || s.typing { 0.12 } else { 0.07 };
+    ui.fill(12.0, y, w - 24.0, 30.0, 8.0, ink, alpha);
+    ui.glyph(Glyph::Search, 27.0, middle, 14.0, 0.7);
     let mut end = 40.0;
-    if g.query.is_empty() {
-        let t = if g.typing {
-            "Écris un nom"
-        } else {
-            "Rechercher un fichier"
+    if s.query.is_empty() {
+        let t = match (mail, s.typing) {
+            (true, _) if w < 200.0 => "Rechercher",
+            (true, _) => "Rechercher un mail",
+            (false, true) => "Écris un nom",
+            (false, false) => "Rechercher un fichier",
         };
-        ui.text(t, 42.0, 50.5, font(12.5).dim().max(w - 60.0));
+        ui.text(t, 42.0, middle - 0.5, font(12.5).dim().max(w - 82.0));
     } else {
         // Un texte long garde sa fin visible, là où l'on écrit.
-        let skip = g.query.chars().count().saturating_sub(34);
-        let shown: String = g.query.chars().skip(skip).collect();
-        end = 42.0 + ui.text(&shown, 42.0, 50.5, font(12.5).max(w - 82.0));
-        ui.round(
-            Glyph::Close,
-            w - 27.0,
-            51.0,
-            24.0,
-            Act::Google(Ask::Typed(String::new())),
-        );
+        let most = (((w - 82.0) / 7.2) as usize).min(34);
+        let skip = s.query.chars().count().saturating_sub(most);
+        let shown: String = s.query.chars().skip(skip).collect();
+        end = 42.0 + ui.text(&shown, 42.0, middle - 0.5, font(12.5).max(w - 82.0));
     }
-    if g.typing {
-        ui.fill(end + 1.0, 43.0, 1.5, 16.0, 0.7, accent, 1.0);
+    if mail {
+        let close = Act::Google(Ask::Leave(true));
+        ui.round(Glyph::Close, w - 27.0, middle, 24.0, close);
+    } else if !s.query.is_empty() {
+        let clear = Act::Google(Ask::Typed(false, String::new()));
+        ui.round(Glyph::Close, w - 27.0, middle, 24.0, clear);
+    }
+    if s.typing {
+        ui.fill(end + 1.0, y + 7.0, 1.5, 16.0, 0.7, accent, 1.0);
     }
 }
-
 /// Place prise et place libre. `None` tant que Google n'a rien dit.
 fn space(g: &Google, of: usize) -> Option<(u64, Option<u64>)> {
     let mut all = g.shown(of).filter_map(|a| a.1.space.as_ref()).peekable();
@@ -924,7 +1045,7 @@ pub fn drive(ui: &mut Ui, size: Size, w: f32, h: f32) {
         space_line(ui, of, w, 135.0);
         return;
     }
-    search_field(ui, w);
+    search_field(ui, false, 36.0, w);
     let many = g.accounts.len() > 1;
     let line = |i: usize, f: &'_ File| {
         (
@@ -947,23 +1068,11 @@ pub fn drive(ui: &mut Ui, size: Size, w: f32, h: f32) {
         }
     };
     let room = g.room(false, size);
-    if g.looking() {
+    if g.looking(false) {
         let first = 88.0;
         let all: Vec<Line> = g.results(of).map(|(i, f)| make(i, f)).collect();
         if all.is_empty() {
-            let text = match &g.found {
-                Some(f) if f.query == g.wanted() => match f.trouble {
-                    Some(b) => crate::page::trouble(b).to_owned(),
-                    None => format!("Rien trouvé pour « {} »", g.wanted()),
-                },
-                _ => "Je cherche…".into(),
-            };
-            ui.text(
-                &text,
-                w / 2.0,
-                (h + 66.0) / 2.0,
-                font(12.5).center().dim().max(w - 32.0),
-            );
+            nothing(ui, false, w, (h + 66.0) / 2.0);
         } else {
             part(ui, all, g.drive_at, room, many, w, first);
         }
@@ -1099,17 +1208,35 @@ impl Google {
     pub fn pretend(&mut self, what: &str) {
         match what {
             "recherche" => {
-                self.typing = true;
-                self.query = "budget".into();
+                let s = &mut self.search[0];
+                (s.typing, s.query) = (true, "budget".into());
                 let all = self.accounts.iter();
                 let files = all.flat_map(|a| {
                     let f = a.files.iter().flatten().take(1);
                     f.map(|f| (a.email.clone(), f.clone()))
                 });
-                self.found = Some(Found {
+                let files = files.collect();
+                self.search[0].found = Some(Found {
                     query: "budget".into(),
-                    files: files.collect(),
-                    trouble: None,
+                    files,
+                    ..Found::default()
+                });
+            }
+            "chercher" => self.search[1].typing = true,
+            "mails-trouves" => {
+                let all = self.accounts.iter();
+                let mails = all.flat_map(|a| {
+                    let m = a.mails.iter().flatten().take(1);
+                    m.map(|m| (a.email.clone(), m.clone()))
+                });
+                let mails = mails.collect();
+                let s = &mut self.search[1];
+                (s.typing, s.query) = (true, "photos".into());
+                s.found = Some(Found {
+                    mail: true,
+                    query: "photos".into(),
+                    mails,
+                    ..Found::default()
                 });
             }
             "envoi" => {
@@ -1212,22 +1339,51 @@ mod tests {
             email: "a".into(),
             ..Fresh::default()
         });
-        g.typed("b".into());
-        assert!(g.next_search().is_none(), "une lettre ne suffit pas");
-        g.typed("bu".into());
-        assert_eq!(g.next_search().unwrap().0, "bu");
-        g.typed("bud".into());
-        assert!(g.next_search().is_none(), "une seule demande à la fois");
+        g.typed(false, "b".into());
+        assert!(g.next_search(false).is_none(), "une lettre ne suffit pas");
+        g.typed(false, "bu".into());
+        assert_eq!(g.next_search(false).unwrap().0, "bu");
+        g.typed(false, "bud".into());
+        assert!(
+            g.next_search(false).is_none(),
+            "une seule demande à la fois"
+        );
         g.found(Found {
             query: "bu".into(),
-            files: vec![],
-            trouble: None,
+            ..Found::default()
         });
         assert_eq!(
-            g.next_search().unwrap().0,
+            g.next_search(false).unwrap().0,
             "bud",
             "le texte a changé depuis"
         );
+        // Les mails ont leur propre recherche.
+        assert!(!g.looking(true) && g.key(true, Input::Char('x')).is_none());
+        g.type_in(true, true);
+        g.typed(true, "photos".into());
+        assert_eq!(g.next_search(true).unwrap().0, "photos");
+        let mail = Mail {
+            id: "1".into(),
+            thread: "t".into(),
+            from: String::new(),
+            subject: String::new(),
+            at: 1,
+            unread: false,
+            starred: false,
+        };
+        g.found(Found {
+            mail: true,
+            query: "photos".into(),
+            mails: vec![("a".into(), mail.clone()), ("parti".into(), mail)],
+            ..Found::default()
+        });
+        assert_eq!(g.letters(0).count(), 1, "un compte retiré ne montre rien");
+        let open = g.key(true, Input::Key(Key::Enter));
+        assert!(matches!(open, Some(Act::Page(false, t)) if t.item == "t"));
+        g.act("a", "t", Action::Trash);
+        assert_eq!(g.letters(0).count(), 0);
+        g.act("a", "t", Action::Untrash);
+        assert!(g.next_search(true).is_some(), "relu après une annulation");
         let to = |f: &str| Place {
             account: "a".into(),
             folder: "x".into(),

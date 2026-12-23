@@ -224,6 +224,14 @@ pub fn list_path() -> String {
     format!("/gmail/v1/users/me/messages?labelIds=INBOX&maxResults={LINES}")
 }
 
+/// Mails correspondant à ce texte, comme dans la recherche de Gmail.
+pub fn search_mail_path(text: &str) -> String {
+    format!(
+        "/gmail/v1/users/me/messages?maxResults=10&q={}",
+        encode(text)
+    )
+}
+
 pub fn mail_path(id: &str) -> String {
     format!(
         "/gmail/v1/users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject",
@@ -582,6 +590,8 @@ mod tests {
 
     #[test]
     fn recherche_protegee() {
+        let path = search_mail_path("a&b=c d#e");
+        assert!(path.ends_with("&q=a%26b%3Dc%20d%23e"), "{path}");
         let id = read_history(br#"{"historyId":"987"}"#);
         assert_eq!(id.as_deref(), Some("987"));
         assert_eq!(read_history(b"{}"), None);

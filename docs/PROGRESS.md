@@ -130,3 +130,7 @@ Essayé en vrai dans un profil d'essai : première installation, mise à jour pa
 ## Version 1.3.1
 
 - L'installateur ne contient plus les chemins du PC qui le fabrique ; la publication s'arrête s'ils reviennent.
+
+## Version 1.4.0
+
+- Widget Mails : bouton de recherche dans tous les comptes, résultats dans le widget, à toutes les tailles.

@@ -259,11 +259,16 @@ impl Widgets {
                     _ => Act::Page(true, x.world.google.choose(files)),
                 });
             }
-            Input::Blur if x.world.google.typing => {
-                return Reply::Act(Act::Google(Ask::Typing(false)));
+            Input::Blur if x.world.google.typing(w.placed.kind == Kind::Mails) => {
+                let mail = w.placed.kind == Kind::Mails;
+                return Reply::Act(Act::Google(Ask::Typing(mail, false)));
             }
-            Input::Char(_) | Input::Key(_) if w.placed.kind == Kind::Drive => {
-                return x.world.google.key(input).map_or(Reply::Nothing, Reply::Act);
+            Input::Char(_) | Input::Key(_)
+                if matches!(w.placed.kind, Kind::Drive | Kind::Mails) =>
+            {
+                let mail = w.placed.kind == Kind::Mails;
+                let act = x.world.google.key(mail, input);
+                return act.map_or(Reply::Nothing, Reply::Act);
             }
             _ => {}
         }
@@ -272,7 +277,7 @@ impl Widgets {
             *left = left.max(6.0);
         }
         let act = w.panel.input(input);
-        if matches!(act, Some(Act::Google(Ask::Typing(true)))) {
+        if matches!(act, Some(Act::Google(Ask::Typing(_, true)))) {
             w.panel.popup.focus();
         }
         act.map_or(Reply::Nothing, Reply::Act)

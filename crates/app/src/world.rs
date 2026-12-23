@@ -290,27 +290,39 @@ impl World {
         }
     }
 
-    pub fn search_drive(&mut self) {
-        let Some((query, emails)) = self.google.next_search() else {
+    /// Cherche ce qui est écrit dans le widget des mails, ou du Drive.
+    pub fn search_google(&mut self, mail: bool) {
+        let Some((query, emails)) = self.google.next_search(mail) else {
             return;
         };
         self.work(move || {
-            let (mut files, mut trouble, mut heard) = (vec![], None, false);
-            for email in emails {
-                match SESSION.search(&email, &query) {
-                    Ok(all) => {
-                        heard = true;
-                        files.extend(all.into_iter().map(|f| (email.clone(), f)));
-                    }
-                    Err(b) => trouble = Some(b),
+            let mut out = Found {
+                mail,
+                ..Found::default()
+            };
+            let mut heard = false;
+            for e in emails {
+                let done = if mail {
+                    SESSION.search_mails(&e, &query).map(|all| {
+                        out.mails.extend(all.into_iter().map(|m| (e.clone(), m)));
+                    })
+                } else {
+                    SESSION.search(&e, &query).map(|all| {
+                        out.files.extend(all.into_iter().map(|f| (e.clone(), f)));
+                    })
+                };
+                match done {
+                    Ok(()) => heard = true,
+                    Err(b) => out.trouble = Some(b),
                 }
             }
-            files.sort_by_key(|f| std::cmp::Reverse(f.1.at));
-            Job::Google(News::Found(Found {
-                query,
-                files,
-                trouble: trouble.filter(|_| !heard),
-            }))
+            out.files.sort_by_key(|f| std::cmp::Reverse(f.1.at));
+            out.mails.sort_by_key(|m| std::cmp::Reverse(m.1.at));
+            if heard {
+                out.trouble = None;
+            }
+            out.query = query;
+            Job::Google(News::Found(out))
         });
     }
 
@@ -364,10 +376,14 @@ impl World {
             Ask::Remove(email) => {
                 self.work(move || Job::Google(News::Removed(google::remove(&email))));
             }
-            Ask::Typing(on) => self.google.typing = on,
-            Ask::Typed(text) => {
-                self.google.typed(text);
-                self.search_drive();
+            Ask::Typing(mail, on) => self.google.type_in(mail, on),
+            Ask::Typed(mail, text) => {
+                self.google.typed(mail, text);
+                self.search_google(mail);
+            }
+            Ask::Leave(mail) => {
+                self.google.type_in(mail, false);
+                self.google.typed(mail, String::new());
             }
             Ask::Over(size) => self.google.over = size,
             Ask::Send(to) => {
