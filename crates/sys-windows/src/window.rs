@@ -37,8 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CLOAKED,
     EVENT_OBJECT_CREATE, EVENT_OBJECT_FOCUS, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetMessageW,
-    GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW,
+    EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
+    GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW,
     IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW,
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos,
@@ -120,9 +120,11 @@ pub enum Wake {
     Pins,
     /// Résultat d'un travail demandé par l'application.
     Job,
+    /// La fenêtre Mails ou Drive a changé quelque chose.
+    Google,
 }
 
-const WAKES: [Wake; 7] = [
+const WAKES: [Wake; 8] = [
     Wake::Media,
     Wake::Volume,
     Wake::Device,
@@ -130,6 +132,7 @@ const WAKES: [Wake; 7] = [
     Wake::Privacy,
     Wake::Pins,
     Wake::Job,
+    Wake::Google,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +152,16 @@ pub fn wake(kind: Wake) {
     if !h.is_invalid() {
         // SAFETY: message sans pointeur ; une fenêtre disparue donne une erreur sans danger.
         let _ = unsafe { PostMessageW(Some(h), WM_WAKE, WPARAM(kind as usize), LPARAM(0)) };
+    }
+}
+
+/// Réveille Lucarne depuis un autre programme de Lucarne.
+pub fn tell_main(kind: Wake) {
+    // SAFETY: nom constant ; message sans pointeur.
+    unsafe {
+        if let Ok(h) = FindWindowW(w!("LucarneDock"), None) {
+            let _ = PostMessageW(Some(h), WM_WAKE, WPARAM(kind as usize), LPARAM(0));
+        }
     }
 }
 

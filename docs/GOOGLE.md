@@ -8,6 +8,8 @@ Google demande que chaque application soit inscrite. Lucarne n'a pas d'inscripti
 4. Crée un [client OAuth](https://console.cloud.google.com/auth/clients) de type **Application de bureau**, et télécharge son fichier JSON.
 5. Dans Lucarne : Réglages, Comptes, « Choisir le fichier JSON », puis « Ajouter un compte ».
 
-Au moment de l'accord, Google prévient que l'application n'est pas validée : c'est la tienne. Coche les deux cases, titres des mails et noms des fichiers.
+Au moment de l'accord, Google prévient que l'application n'est pas validée : c'est la tienne. Coche les deux cases, mails et fichiers.
+
+Depuis la version 1.2.0, Lucarne ouvre, trie et envoie les mails, et gère les fichiers : un compte ajouté avant doit être autorisé à nouveau, une seule fois, avec le bouton **Autoriser**.
 
 Ne partage pas le fichier JSON, et ne le mets pas dans le projet.

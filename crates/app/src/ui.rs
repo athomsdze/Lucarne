@@ -6,6 +6,7 @@ use crate::draw::{self, Glass, Sizes, Theme};
 use crate::google::Ask;
 use crate::world::World;
 use core_portable::art::Art;
+use core_portable::bridge::Target;
 use core_portable::command::Command;
 use core_portable::footage;
 use core_portable::glyphs::Glyph;
@@ -81,6 +82,8 @@ pub enum Act {
     City(City),
     Clean(Clean),
     Google(Ask),
+    /// Grande fenêtre Mails, ou Drive (`true`).
+    Page(bool, Target),
     /// Page « Comptes » des réglages.
     Accounts,
     /// Page web.
@@ -490,6 +493,10 @@ impl Panel {
             edge: e,
             glass: None,
             zones: vec![],
+            // Image de contrôle : souris posée au même endroit de chaque panneau.
+            #[cfg(feature = "snapshot")]
+            pointer: std::env::var_os("LUCARNE_SURVOL").map(|_| (250.0, 98.0)),
+            #[cfg(not(feature = "snapshot"))]
             pointer: None,
             pressed: None,
             dirty: true,

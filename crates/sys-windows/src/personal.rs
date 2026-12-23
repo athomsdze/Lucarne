@@ -15,10 +15,11 @@ use windows::Win32::System::Registry::{
     RegEnumKeyExW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegSetKeyValueW,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_Pictures, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem2,
-    KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
+    FOLDERID_Downloads, FOLDERID_Pictures, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+    IShellItem2, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath,
+    SIGDN_FILESYSPATH,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, w};
 
 const CONSENT: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
@@ -275,9 +276,17 @@ pub fn start_program(exe: &Path, on: bool) -> bool {
 }
 
 pub fn pictures() -> Option<PathBuf> {
+    known(&FOLDERID_Pictures)
+}
+
+pub fn downloads() -> Option<PathBuf> {
+    known(&FOLDERID_Downloads)
+}
+
+fn known(folder: &GUID) -> Option<PathBuf> {
     // SAFETY: la chaîne rendue nous appartient et est libérée après copie.
     unsafe {
-        let p = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok()?;
+        let p = SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None).ok()?;
         crate::take_string(p).map(PathBuf::from)
     }
 }

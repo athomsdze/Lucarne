@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod art;
+pub mod bridge;
 pub mod cache;
 pub mod calc;
 pub mod catalog;

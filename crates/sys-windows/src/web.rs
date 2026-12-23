@@ -1,12 +1,14 @@
 //! Les seuls accès réseau du programme, en HTTPS, par la pile de Windows : Open-Meteo, les mises à
 //! jour sur GitHub, Google pour les comptes ajoutés, et les miniatures de YouTube si l'utilisateur les a permises.
 
+use std::sync::OnceLock;
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RANGE,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -17,7 +19,7 @@ pub enum Host {
     Forecast,
     Covers,
     Updates,
-    /// Clés d'accès de Google, titres des mails et noms des fichiers.
+    /// Clés d'accès de Google, mails et fichiers.
     Tokens,
     Mail,
     Drive,
@@ -56,16 +58,80 @@ pub fn send(
     host: Host,
     path: &str,
     max: usize,
-    header: &str,
+    headers: &str,
     body: Option<&str>,
 ) -> Option<(u32, Vec<u8>)> {
+    let call = Call {
+        host,
+        verb: if body.is_some() { "POST" } else { "GET" },
+        path,
+        headers,
+        body: body.unwrap_or("").as_bytes(),
+        patience: 8000,
+    };
+    read(&call, max).map(|r| (r.0.status, r.1))
+}
+
+pub struct Call<'a> {
+    pub host: Host,
+    pub verb: &'a str,
+    pub path: &'a str,
+    /// Séparés par « \r\n ».
+    pub headers: &'a str,
+    pub body: &'a [u8],
+    /// Attente la plus longue d'une réponse, en millisecondes.
+    pub patience: i32,
+}
+
+pub struct Answer {
+    pub status: u32,
+    /// Adresse donnée par Google pour envoyer un fichier par morceaux.
+    pub location: Option<String>,
+    /// Partie du fichier déjà reçue par Google.
+    pub range: Option<String>,
+}
+
+pub fn read(call: &Call, max: usize) -> Option<(Answer, Vec<u8>)> {
+    let mut out = Vec::new();
+    let answer = stream(call, &mut |_, part| {
+        out.extend_from_slice(part);
+        out.len() <= max
+    })?;
+    Some((answer, out))
+}
+
+// SAFETY: WinHTTP accepte qu'une même session serve à plusieurs fils.
+unsafe impl Send for Handle {}
+// SAFETY: même remarque.
+unsafe impl Sync for Handle {}
+
+/// Une seule session : les connexions déjà ouvertes resservent.
+fn session() -> Option<&'static Handle> {
+    static SESSION: OnceLock<Option<Handle>> = OnceLock::new();
+    let open = || {
+        // SAFETY: chaîne constante ; la session vit autant que le programme.
+        Handle::new(unsafe {
+            WinHttpOpen(
+                w!("Lucarne/1.0"),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            )
+        })
+    };
+    SESSION.get_or_init(open).as_ref()
+}
+
+/// Donne la réponse morceau par morceau, avec son code. `sink` rend `false` pour arrêter.
+pub fn stream(call: &Call, sink: &mut dyn FnMut(u32, &[u8]) -> bool) -> Option<Answer> {
     // GitHub range ses fichiers sur un autre serveur : lui seul peut y renvoyer, toujours en HTTPS.
     // Ce qui en vient n'est utilisé qu'avec notre signature.
-    let policy = match host {
+    let policy = match call.host {
         Host::Updates => WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
         _ => WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     };
-    let host = match host {
+    let host = match call.host {
         Host::Cities => w!("geocoding-api.open-meteo.com"),
         Host::Forecast => w!("api.open-meteo.com"),
         Host::Covers => w!("i.ytimg.com"),
@@ -74,35 +140,23 @@ pub fn send(
         Host::Mail => w!("gmail.googleapis.com"),
         Host::Drive => w!("www.googleapis.com"),
     };
-    let verb = if body.is_some() {
-        w!("POST")
-    } else {
-        w!("GET")
-    };
-    let header: Vec<u16> = header.encode_utf16().collect();
-    let header = (!header.is_empty()).then_some(header.as_slice());
-    let size = body.map_or(0, str::len) as u32;
+    let headers: Vec<u16> = call.headers.encode_utf16().collect();
+    let headers = (!headers.is_empty()).then_some(headers.as_slice());
+    let size = u32::try_from(call.body.len()).ok()?;
     // SAFETY: chaînes et corps vivants pendant les appels ; poignées fermées dans l'ordre inverse ;
     // chaque lecture est bornée par la taille du tampon.
     unsafe {
-        let session = Handle::new(WinHttpOpen(
-            w!("Lucarne/1.0"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ))?;
-        WinHttpSetTimeouts(session.0, 5000, 5000, 5000, 8000).ok()?;
-        let server = Handle::new(WinHttpConnect(session.0, host, 443, 0))?;
+        let server = Handle::new(WinHttpConnect(session()?.0, host, 443, 0))?;
         let request = Handle::new(WinHttpOpenRequest(
             server.0,
-            verb,
-            &HSTRING::from(path),
+            &HSTRING::from(call.verb),
+            &HSTRING::from(call.path),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
             WINHTTP_FLAG_SECURE,
         ))?;
+        WinHttpSetTimeouts(request.0, 5000, 5000, call.patience, call.patience).ok()?;
         let policy = policy.to_le_bytes();
         WinHttpSetOption(
             Some(request.0),
@@ -110,21 +164,39 @@ pub fn send(
             Some(&policy),
         )
         .ok()?;
-        let body = body.map(|b| b.as_ptr().cast());
-        WinHttpSendRequest(request.0, header, body, size, size, 0).ok()?;
+        let body = (size > 0).then(|| call.body.as_ptr().cast());
+        WinHttpSendRequest(request.0, headers, body, size, size, 0).ok()?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).ok()?;
-        let (mut status, mut size) = (0u32, 4u32);
+        let (mut status, mut four) = (0u32, 4u32);
         WinHttpQueryHeaders(
             request.0,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             PCWSTR::null(),
             Some((&raw mut status).cast()),
-            &mut size,
+            &mut four,
             std::ptr::null_mut(),
         )
         .ok()?;
-        let mut out = Vec::new();
-        let mut part = [0u8; 8192];
+        let text = |which: u32| {
+            let mut room = [0u16; 2048];
+            let mut size = size_of_val(&room) as u32;
+            WinHttpQueryHeaders(
+                request.0,
+                which,
+                PCWSTR::null(),
+                Some(room.as_mut_ptr().cast()),
+                &mut size,
+                std::ptr::null_mut(),
+            )
+            .ok()?;
+            String::from_utf16(room.get(..size as usize / 2)?).ok()
+        };
+        let answer = Answer {
+            status,
+            location: text(WINHTTP_QUERY_LOCATION),
+            range: text(WINHTTP_QUERY_RANGE),
+        };
+        let mut part = vec![0u8; 64 * 1024];
         loop {
             let mut n = 0;
             WinHttpReadData(
@@ -135,10 +207,9 @@ pub fn send(
             )
             .ok()?;
             if n == 0 {
-                return Some((status, out));
+                return Some(answer);
             }
-            out.extend_from_slice(&part[..n as usize]);
-            if out.len() > max {
+            if !sink(status, &part[..n as usize]) {
                 return None;
             }
         }

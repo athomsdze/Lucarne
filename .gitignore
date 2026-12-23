@@ -4,3 +4,4 @@
 *.dpapi
 client_secret*.json
 google.dat
+/exemple

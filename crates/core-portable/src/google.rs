@@ -1,13 +1,16 @@
-//! Comptes Google : textes envoyés et réponses lues. Seuls les titres sont demandés, jamais le
-//! contenu d'un mail ou d'un fichier.
+//! Comptes Google : textes envoyés et réponses lues. Les widgets ne demandent que les titres ; le
+//! contenu n'est lu que dans les fenêtres Mails et Drive, à l'ouverture d'un mail ou d'un fichier.
 
 use crate::date::Moment;
 use serde::{Deserialize, Serialize};
 
-/// Titres des mails et noms des fichiers, en lecture seule.
-const SCOPES: &str = "https://www.googleapis.com/auth/gmail.metadata https://www.googleapis.com/auth/drive.metadata.readonly";
+/// Mails : tout sauf la suppression définitive, que Google refuse alors lui-même. Drive : fichiers.
+const SCOPES: [&str; 2] = [
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/drive",
+];
 /// Lignes demandées par compte.
-pub const LINES: usize = 8;
+pub const LINES: usize = 20;
 
 /// Identité de l'application chez Google, tirée du fichier fourni par Google.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,15 +55,18 @@ impl Safe {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mail {
     pub id: String,
+    pub thread: String,
     pub from: String,
     pub subject: String,
     /// Minutes depuis 1970, heure universelle.
     pub at: i64,
     pub unread: bool,
+    pub starred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
+    pub id: String,
     pub name: String,
     pub kind: &'static str,
     pub link: String,
@@ -136,7 +142,7 @@ pub fn consent_url(c: &Client, redirect: &str, state: &str, challenge: &str) -> 
         encode(state),
         encode(redirect),
         encode(&c.client_id),
-        encode(SCOPES)
+        encode(&SCOPES.join(" "))
     )
 }
 
@@ -185,6 +191,17 @@ pub fn refresh_body(c: &Client, refresh: &str) -> String {
 pub struct Token {
     pub access_token: String,
     pub refresh_token: Option<String>,
+    #[serde(default)]
+    scope: String,
+}
+
+impl Token {
+    /// Un compte ajouté avant les grandes fenêtres ne permet que de lire les titres.
+    pub fn full(&self) -> bool {
+        SCOPES
+            .iter()
+            .all(|s| self.scope.split(' ').any(|given| given == *s))
+    }
 }
 
 pub fn read_token(bytes: &[u8]) -> Option<Token> {
@@ -212,7 +229,7 @@ pub fn mail_path(id: &str) -> String {
 
 pub fn files_path() -> String {
     format!(
-        "/drive/v3/files?pageSize={LINES}&orderBy=recency%20desc&q={}&fields=files(name,mimeType,webViewLink,modifiedTime)",
+        "/drive/v3/files?pageSize={LINES}&orderBy=recency%20desc&q={}&fields=files(id,name,mimeType,webViewLink,modifiedTime)",
         encode("trashed=false and mimeType!='application/vnd.google-apps.folder'")
     )
 }
@@ -269,6 +286,8 @@ pub fn read_mail(bytes: &[u8]) -> Option<Mail> {
     struct Reply {
         id: String,
         #[serde(default)]
+        thread_id: String,
+        #[serde(default)]
         label_ids: Vec<String>,
         internal_date: String,
         #[serde(default)]
@@ -289,7 +308,9 @@ pub fn read_mail(bytes: &[u8]) -> Option<Mail> {
         subject: subject.into(),
         at: r.internal_date.parse::<i64>().ok()?.div_euclid(60_000),
         unread: r.label_ids.iter().any(|l| l == "UNREAD"),
+        starred: r.label_ids.iter().any(|l| l == "STARRED"),
         id: r.id,
+        thread: r.thread_id,
     })
 }
 
@@ -321,6 +342,7 @@ pub fn read_files(bytes: &[u8]) -> Option<Vec<File>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct One {
+        id: String,
         name: String,
         mime_type: String,
         web_view_link: Option<String>,
@@ -334,6 +356,7 @@ pub fn read_files(bytes: &[u8]) -> Option<Vec<File>> {
     let r: Reply = serde_json::from_slice(bytes).ok()?;
     let all = r.files.into_iter().filter_map(|f| {
         Some(File {
+            id: f.id,
             name: f.name,
             kind: kind(&f.mime_type),
             link: f.web_view_link.unwrap_or_default(),
@@ -456,6 +479,13 @@ mod tests {
         assert_eq!(decode("%C3%A9+a"), Some("é a".into()));
         assert_eq!(decode("%C"), None);
         assert!(read_token(b"{\"access_token\":\"a\\r\\nb\"}").is_none());
+        let full = |scope: &str| {
+            let text = format!(r#"{{"access_token":"a","scope":"{scope}"}}"#);
+            read_token(text.as_bytes()).unwrap().full()
+        };
+        assert!(full(&format!("{} {}", SCOPES[1], SCOPES[0])));
+        assert!(!full("https://www.googleapis.com/auth/gmail.metadata"));
+        assert!(!full(&format!("{} {}.file", SCOPES[0], SCOPES[1])));
     }
 
     #[test]
@@ -477,9 +507,9 @@ mod tests {
     #[test]
     fn fichiers() {
         let all = read_files(
-            br#"{"files":[{"name":"Plan","mimeType":"application/pdf","modifiedTime":"1970-01-02T01:05:00.000Z",
+            br#"{"files":[{"id":"1","name":"Plan","mimeType":"application/pdf","modifiedTime":"1970-01-02T01:05:00.000Z",
             "webViewLink":"https://drive.google.com/file/d/1/view?usp=x"},
-            {"name":"b","mimeType":"x","modifiedTime":"hier"}]}"#,
+            {"id":"2","name":"b","mimeType":"x","modifiedTime":"hier"}]}"#,
         )
         .unwrap();
         assert_eq!((all.len(), all[0].kind, all[0].at), (1, "PDF", 1440 + 65));

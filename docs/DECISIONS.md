@@ -92,3 +92,7 @@ Les versions sont publiées sur GitHub, avec la même signature qu'avant. Lucarn
 ## 45. Gmail et Drive par une seule connexion Google
 
 Demande de l'auteur : plusieurs comptes, sans l'application Google Drive. OAuth plutôt qu'un mot de passe d'application, avec les droits les plus petits (gmail.metadata, drive.metadata.readonly). L'inscription chez Google appartient à chaque utilisateur : ces droits demanderaient sinon une validation payante.
+
+## 46. Fenêtres Mails et Drive avec WebView2
+
+Demande de l'auteur : lire et gérer mails et fichiers dans Lucarne. Un mail est une page web : la dessiner soi-même serait long et moins sûr. WebView2 tourne dans un programme séparé, lancé au clic et fermé avec la fenêtre, pour que le bureau reste léger. Les droits passent à gmail.modify et drive : le glisser-déposer dans un dossier existant et la corbeille le demandent.

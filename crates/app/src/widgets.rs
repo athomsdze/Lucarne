@@ -1,10 +1,11 @@
 //! Widgets posés sur le bureau, derrière les fenêtres.
 
 use crate::draw::Glass;
-use crate::google;
+use crate::google::{self, Ask};
 use crate::island::{self, line};
 use crate::ui::{Act, Clean, Ctx, Panel, Ui, View, edit, font};
 use crate::world::{Stage, Timer};
+use core_portable::bridge::{Given, Target};
 use core_portable::clean::{BIN, GROUPS, size_text};
 use core_portable::date::{DAYS, MONTHS, Moment};
 use core_portable::glyphs::Glyph;
@@ -87,6 +88,9 @@ impl Widgets {
                 None => {
                     let (a, b) = p.size.px();
                     let panel = Panel::new(Layer::Desktop, (a as f32, b as f32), x.sizes.k, EDGE)?;
+                    if p.kind == Kind::Drive {
+                        panel.popup.accept_files();
+                    }
                     let snow = (p.kind == Kind::Neige).then(|| (Snow::new(70), SNOW_SECONDS));
                     Widget {
                         panel,
@@ -213,7 +217,32 @@ impl Widgets {
                     }));
                 }
             }
-            Input::Wheel(_) => return Reply::Nothing,
+            Input::Wheel(v) => {
+                let mail = w.placed.kind == Kind::Mails;
+                if !mail && w.placed.kind != Kind::Drive {
+                    return Reply::Nothing;
+                }
+                let ask = Ask::Scroll(mail, -v.signum(), google::room(w.placed.size));
+                return Reply::Act(Act::Google(ask));
+            }
+            Input::Drop => {
+                let files = sys_windows::popup::dropped().into_iter();
+                // Le poids et le nom seront lus par la fenêtre.
+                let files = files.filter_map(|p| {
+                    Some(Given {
+                        path: p.to_str()?.to_owned(),
+                        name: String::new(),
+                        size: 0,
+                        folder: false,
+                    })
+                });
+                let target = Target {
+                    account: x.world.google.drive_account(),
+                    files: files.collect(),
+                    ..Target::default()
+                };
+                return Reply::Act(Act::Page(true, target));
+            }
             _ => {}
         }
         let w = &mut self.all[i];

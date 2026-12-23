@@ -13,6 +13,7 @@ mod grid;
 mod island;
 mod menu;
 mod options;
+mod page;
 mod preview;
 mod toast;
 mod ui;
@@ -24,8 +25,7 @@ use core_portable::{catalog::Catalog, restore, search};
 use std::process::ExitCode;
 use sys_windows::{apps, data_dir, process::attach_console, taskbar::WindowsDesktop};
 
-const USAGE: &str =
-    "Sans option : lance Lucarne. Commandes : --restore-system | --list-apps [recherche]";
+const USAGE: &str = "Sans option : lance Lucarne. Commandes : --mails | --drive | --restore-system | --list-apps [recherche]";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -35,6 +35,9 @@ fn main() -> ExitCode {
     }
     match first.as_deref() {
         None | Some("--guarded") => report(dock::run()),
+        Some(mode @ ("--mails" | "--drive")) => {
+            report(page::run(mode == "--drive", args.next().as_deref()))
+        }
         Some("--restore-system") => restore_system(),
         Some("--list-apps") => list_apps(args.next().as_deref()),
         #[cfg(feature = "snapshot")]

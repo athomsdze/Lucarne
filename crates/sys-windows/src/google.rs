@@ -1,14 +1,16 @@
-//! Comptes Google : connexion par le navigateur, coffre chiffré par Windows, lecture des titres.
+//! Comptes Google : connexion par le navigateur, coffre chiffré par Windows, mails et fichiers.
 //!
 //! Lucarne ne voit jamais le mot de passe. Google lui remet une clé par compte, gardée dans un
 //! fichier que seul ce compte Windows peut ouvrir.
 
 use crate::update::sha256;
-use crate::web::{Host, send};
+use crate::web::{self, Answer, Call, Host, send};
 use crate::{data_dir, launch};
+use core_portable::bridge::{self, Service, allowed, new_file, read_id};
 use core_portable::files::{read_limited, write_atomic};
 use core_portable::google::{self as text, Client, File, Key, Mail, Safe, Space};
-use std::io::{Read, Write};
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -46,6 +48,8 @@ pub struct Fresh {
     pub email: String,
     /// La clé n'est plus acceptée : il faut se reconnecter.
     pub expired: bool,
+    /// Les grandes fenêtres et les boutons demandent un nouvel accord.
+    pub narrow: bool,
     pub unread: Option<u32>,
     pub mails: Option<Vec<Mail>>,
     pub files: Option<Vec<File>>,
@@ -129,7 +133,8 @@ fn random() -> Option<String> {
 }
 
 /// Ouvre le navigateur, attend l'accord, puis range la clé. Lent : hors du fil d'affichage.
-pub fn connect() -> Result<String, Failure> {
+/// hint : compte à proposer d'abord.
+pub fn connect(hint: &str) -> Result<String, Failure> {
     let client = load().client.ok_or(Failure::Google)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| Failure::Google)?;
     let port = listener.local_addr().map_err(|_| Failure::Google)?.port();
@@ -137,7 +142,11 @@ pub fn connect() -> Result<String, Failure> {
     let (state, verifier) = random().zip(random()).ok_or(Failure::Google)?;
     let challenge = sha256(verifier.as_bytes()).ok_or(Failure::Google)?;
     let challenge = text::base64url(&challenge);
-    launch::browse(&text::consent_url(&client, &redirect, &state, &challenge));
+    let mut url = text::consent_url(&client, &redirect, &state, &challenge);
+    if !hint.is_empty() {
+        url += &format!("&login_hint={}", text::encode(hint));
+    }
+    launch::browse(&url);
     let code = wait(&listener, &state).ok_or(Failure::Given)?;
     drop(listener);
     let body = text::exchange_body(&client, &code, &verifier, &redirect);
@@ -145,6 +154,9 @@ pub fn connect() -> Result<String, Failure> {
         .filter(|r| r.0 == 200)
         .and_then(|r| text::read_token(&r.1))
         .ok_or(Failure::Google)?;
+    if !token.full() {
+        return Err(Failure::Denied);
+    }
     let refresh = token.refresh_token.ok_or(Failure::Google)?;
     let about = get(Host::Drive, text::ABOUT_PATH, &token.access_token);
     let inbox = get(Host::Mail, text::INBOX_PATH, &token.access_token);
@@ -219,6 +231,347 @@ fn get(host: Host, path: &str, access: &str) -> Option<(u32, Vec<u8>)> {
     send(host, path, MAX, &key, None)
 }
 
+/// Pourquoi un compte ne peut pas être utilisé. Les nombres sont ceux que la page connaît.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Block {
+    Offline = 0,
+    /// La clé n'est plus acceptée.
+    Expired = 461,
+    /// Compte ajouté quand Lucarne ne lisait que les titres.
+    Narrow = 460,
+    /// Demande hors de la liste permise.
+    Refused = 462,
+    /// Arrêté par l'utilisateur.
+    Stopped = 463,
+    /// Fichier illisible, ou disque plein.
+    Disk = 464,
+}
+
+struct Access {
+    token: String,
+    full: bool,
+    until: Instant,
+}
+
+/// Accès aux comptes pour les fenêtres Mails et Drive, et pour les actions des widgets.
+#[derive(Default)]
+pub struct Session {
+    open: Mutex<HashMap<String, Access>>,
+}
+
+/// Morceau d'envoi : Google demande un multiple de 256 Ko.
+const PIECE: usize = 8 * 1024 * 1024;
+
+impl Session {
+    /// Oublie les accès : un compte vient d'être ajouté ou retiré.
+    pub fn forget(&self) {
+        if let Ok(mut all) = self.open.lock() {
+            all.clear();
+        }
+    }
+
+    fn token(&self, email: &str) -> Result<String, Block> {
+        let mut all = self.open.lock().map_err(|_| Block::Offline)?;
+        let ready = all.get(email).filter(|a| a.until > Instant::now());
+        if ready.is_none() {
+            let safe = load();
+            let client = safe.client.ok_or(Block::Expired)?;
+            let key = safe.keys.iter().find(|k| k.email == email);
+            let key = key.ok_or(Block::Expired)?;
+            let reply = post(&text::refresh_body(&client, &key.refresh));
+            let (status, body) = reply.ok_or(Block::Offline)?;
+            let token = text::read_token(&body).filter(|_| status == 200);
+            let token = token.ok_or(if (400..=401).contains(&status) {
+                Block::Expired
+            } else {
+                Block::Offline
+            })?;
+            let access = Access {
+                full: token.full(),
+                token: token.access_token,
+                // Google donne une heure.
+                until: Instant::now() + Duration::from_secs(50 * 60),
+            };
+            all.insert(email.into(), access);
+        }
+        match all.get(email) {
+            Some(a) if a.full => Ok(a.token.clone()),
+            _ => Err(Block::Narrow),
+        }
+    }
+
+    /// Demande de la page, après contrôle.
+    pub fn api(
+        &self,
+        email: &str,
+        service: Service,
+        verb: &str,
+        path: &str,
+        (kind, body): (&str, &[u8]),
+        max: usize,
+    ) -> Result<(u32, Vec<u8>), Block> {
+        if !allowed(service, verb, path) {
+            return Err(Block::Refused);
+        }
+        let token = self.token(email)?;
+        let mut headers = format!("Authorization: Bearer {token}");
+        if verb != "GET" {
+            headers += &format!("\r\nContent-Type: {kind}");
+        }
+        let call = Call {
+            host: host(service),
+            verb,
+            path,
+            headers: &headers,
+            body,
+            patience: 60_000,
+        };
+        let (answer, bytes) = web::read(&call, max).ok_or(Block::Offline)?;
+        Ok((answer.status, bytes))
+    }
+
+    /// Action simple sur une conversation, depuis un widget.
+    pub fn touch(&self, email: &str, thread: &str, action: Action) -> Result<(), Block> {
+        let (end, body) = match action {
+            Action::Trash => ("trash", ""),
+            Action::Untrash => ("untrash", ""),
+            Action::Star(true) => ("modify", r#"{"addLabelIds":["STARRED"]}"#),
+            Action::Star(false) => ("modify", r#"{"removeLabelIds":["STARRED"]}"#),
+        };
+        let path = format!("/gmail/v1/users/me/threads/{thread}/{end}");
+        let body = (JSON, body.as_bytes());
+        match self.api(email, Service::Mail, "POST", &path, body, MAX)?.0 {
+            200..=299 => Ok(()),
+            _ => Err(Block::Offline),
+        }
+    }
+
+    /// Envoie un fichier ou un dossier entier. `progress` reçoit les octets partis et rend `false`
+    /// pour arrêter.
+    pub fn upload(
+        &self,
+        email: &str,
+        file: &Path,
+        parent: &str,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), Block> {
+        let info = std::fs::symlink_metadata(file).map_err(|_| Block::Disk)?;
+        let name = file.file_name().ok_or(Block::Disk)?.to_string_lossy();
+        if info.is_dir() {
+            let body = new_file(&name, parent, true);
+            let path = "/drive/v3/files?fields=id";
+            let body = (JSON, body.as_bytes());
+            let (_, reply) = self.api(email, Service::Drive, "POST", path, body, MAX)?;
+            let id = read_id(&reply).ok_or(Block::Offline)?;
+            for one in std::fs::read_dir(file).map_err(|_| Block::Disk)?.flatten() {
+                self.upload(email, &one.path(), &id, progress)?;
+            }
+            return Ok(());
+        }
+        // Un raccourci vers un autre dossier n'est pas suivi.
+        if !info.is_file() {
+            return Ok(());
+        }
+        let mut source = std::fs::File::open(file).map_err(|_| Block::Disk)?;
+        let total = source.metadata().map_err(|_| Block::Disk)?.len();
+        let headers = format!(
+            "Authorization: Bearer {}\r\nContent-Type: {JSON}\r\nX-Upload-Content-Length: {total}",
+            self.token(email)?
+        );
+        let body = new_file(&name, parent, false);
+        let start = Call {
+            host: Host::Drive,
+            verb: "POST",
+            path: "/upload/drive/v3/files?uploadType=resumable&fields=id",
+            headers: &headers,
+            body: body.as_bytes(),
+            patience: 60_000,
+        };
+        let (answer, _) = web::read(&start, MAX).ok_or(Block::Offline)?;
+        let place = answer.location.filter(|_| answer.status == 200);
+        // L'adresse de la suite doit rester chez Google.
+        let place = place.as_deref().and_then(|p| {
+            p.strip_prefix("https://www.googleapis.com")
+                .filter(|p| p.starts_with("/upload/drive/v3/files?"))
+        });
+        let place = place.ok_or(Block::Offline)?;
+        let (mut at, mut tries) = (0u64, 0);
+        let mut piece = Vec::new();
+        loop {
+            piece.clear();
+            source
+                .seek(SeekFrom::Start(at))
+                .and_then(|_| (&mut source).take(PIECE as u64).read_to_end(&mut piece))
+                .map_err(|_| Block::Disk)?;
+            if piece.is_empty() && at < total {
+                // Le fichier a raccourci pendant l'envoi.
+                return Err(Block::Disk);
+            }
+            let end = at + piece.len() as u64;
+            let headers = if total == 0 {
+                String::new()
+            } else {
+                format!("Content-Range: bytes {at}-{}/{total}", end - 1)
+            };
+            let answer = put(place, &headers, &piece);
+            let next = match &answer {
+                Some(a) if (200..=201).contains(&a.status) => {
+                    progress(piece.len() as u64);
+                    return Ok(());
+                }
+                Some(a) if a.status == 308 => received(a),
+                Some(a) if a.status < 500 => return Err(Block::Offline),
+                _ => None,
+            };
+            let next = match next {
+                Some(n) => {
+                    tries = 0;
+                    n
+                }
+                // Coupure : on demande à Google où il en est.
+                None => {
+                    tries += 1;
+                    if tries > 4 || !progress(0) {
+                        return Err(Block::Offline);
+                    }
+                    std::thread::sleep(Duration::from_secs(1 << tries));
+                    let ask = format!("Content-Range: bytes */{total}");
+                    match put(place, &ask, &[]) {
+                        Some(a) if (200..=201).contains(&a.status) => return Ok(()),
+                        Some(a) if a.status == 308 => received(&a).unwrap_or(0),
+                        _ => at,
+                    }
+                }
+            };
+            if !progress(next.saturating_sub(at)) {
+                return Err(Block::Stopped);
+            }
+            at = next;
+        }
+    }
+
+    /// Range un fichier dans Téléchargements, sans jamais en remplacer un autre.
+    pub fn download(
+        &self,
+        email: &str,
+        (path, name): (&str, &str),
+        attachment: bool,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<PathBuf, Block> {
+        let folder = crate::personal::downloads().ok_or(Block::Disk)?;
+        let service = if attachment {
+            Service::Mail
+        } else {
+            Service::Drive
+        };
+        if !allowed(service, "GET", path) {
+            return Err(Block::Refused);
+        }
+        if attachment {
+            let (status, bytes) = self.api(email, service, "GET", path, (JSON, &[]), BIG)?;
+            let bytes = bridge::read_attachment(&bytes).filter(|_| status == 200);
+            let bytes = bytes.ok_or(Block::Offline)?;
+            let (mut file, to) = fresh_file(&folder, name).ok_or(Block::Disk)?;
+            file.write_all(&bytes).map_err(|_| Block::Disk)?;
+            from_internet(&to);
+            return Ok(to);
+        }
+        let headers = format!("Authorization: Bearer {}", self.token(email)?);
+        let (mut file, to) = fresh_file(&folder, name).ok_or(Block::Disk)?;
+        let call = Call {
+            host: Host::Drive,
+            verb: "GET",
+            path,
+            headers: &headers,
+            body: &[],
+            patience: 60_000,
+        };
+        let mut problem = Block::Offline;
+        let done = web::stream(&call, &mut |status, part| {
+            if status != 200 {
+                return true;
+            }
+            if file.write_all(part).is_err() {
+                problem = Block::Disk;
+                return false;
+            }
+            let go = progress(part.len() as u64);
+            if !go {
+                problem = Block::Stopped;
+            }
+            go
+        });
+        drop(file);
+        if done.is_some_and(|a| a.status == 200) {
+            from_internet(&to);
+            return Ok(to);
+        }
+        // Un fichier à moitié reçu ne reste pas.
+        let _ = std::fs::remove_file(&to);
+        Err(problem)
+    }
+}
+
+pub const JSON: &str = "application/json; charset=utf-8";
+/// Une pièce jointe de 25 Mo devient un texte d'environ 34 Mo.
+const BIG: usize = 48 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Trash,
+    Untrash,
+    Star(bool),
+}
+
+fn host(service: Service) -> Host {
+    match service {
+        Service::Mail => Host::Mail,
+        Service::Drive => Host::Drive,
+    }
+}
+
+fn put(path: &str, headers: &str, body: &[u8]) -> Option<Answer> {
+    let call = Call {
+        host: Host::Drive,
+        verb: "PUT",
+        path,
+        headers,
+        body,
+        patience: 120_000,
+    };
+    web::read(&call, MAX).map(|r| r.0)
+}
+
+/// Octets déjà reçus par Google : « bytes=0-41 » en compte 42.
+fn received(a: &Answer) -> Option<u64> {
+    let end = a.range.as_deref()?.rsplit('-').next()?;
+    Some(end.parse::<u64>().ok()? + 1)
+}
+
+/// Nouveau fichier, avec un numéro si le nom est déjà pris.
+fn fresh_file(folder: &Path, name: &str) -> Option<(std::fs::File, PathBuf)> {
+    let name = bridge::safe_name(name);
+    let (stem, end) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name.as_str(), String::new()),
+    };
+    (1..500).find_map(|n| {
+        let to = folder.join(match n {
+            1 => name.clone(),
+            n => format!("{stem} ({n}){end}"),
+        });
+        let file = std::fs::File::create_new(&to).ok()?;
+        Some((file, to))
+    })
+}
+
+/// Marque le fichier comme venu d'Internet : Windows prévient alors avant de lancer un programme.
+fn from_internet(path: &Path) {
+    let mut mark = path.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
 /// Relève tous les comptes. Lent : hors du fil d'affichage.
 pub fn refresh() -> Vec<Fresh> {
     let safe = load();
@@ -240,6 +593,7 @@ fn look(client: &Client, key: &Key) -> Fresh {
         out.expired = (400..=401).contains(&status);
         return out;
     };
+    out.narrow = !token.full();
     let read = |host, path: &str| {
         get(host, path, &token.access_token)
             .filter(|r| r.0 == 200)
@@ -279,6 +633,38 @@ mod tests {
         std::fs::write(&path, b"abime").unwrap();
         assert_eq!(open(&path), None);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn fichiers_recus() {
+        let dir = std::env::temp_dir().join(format!("lucarne-recus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name =
+            |p: Option<(std::fs::File, PathBuf)>| p.unwrap().1.file_name().unwrap().to_owned();
+        assert_eq!(name(fresh_file(&dir, "a.txt")), "a.txt");
+        assert_eq!(name(fresh_file(&dir, "a.txt")), "a (2).txt");
+        assert_eq!(name(fresh_file(&dir, "..\\b")), ".._b");
+        from_internet(&dir.join("a.txt"));
+        let mark = std::fs::read_to_string(dir.join("a.txt:Zone.Identifier")).unwrap();
+        assert!(mark.contains("ZoneId=3"));
+        std::fs::remove_dir_all(dir).unwrap();
+        let answer = |range: &str| Answer {
+            status: 308,
+            location: None,
+            range: Some(range.into()),
+        };
+        assert_eq!(received(&answer("bytes=0-41")), Some(42));
+        assert_eq!(received(&answer("x")), None);
+        let s = Session::default();
+        let no = s.api(
+            "a",
+            Service::Mail,
+            "DELETE",
+            "/gmail/v1/users/me/threads/1",
+            (JSON, &[]),
+            9,
+        );
+        assert_eq!(no, Err(Block::Refused));
     }
 
     #[test]

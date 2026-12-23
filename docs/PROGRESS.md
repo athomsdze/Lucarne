@@ -111,3 +111,10 @@ Essayé en vrai dans un profil d'essai : première installation, mise à jour pa
 
 - Widgets Mails (Gmail) et Drive (Google), trois tailles, plusieurs comptes mêlés ou un par un, page Comptes dans les réglages.
 - Vérifié : tests automatiques (réponses de Google, coffre chiffré, retour du navigateur, intrus) et images. Pas encore essayé avec un vrai compte Google.
+
+## Version 1.2.0 (23 décembre 2026)
+
+- Fenêtre Mails : dossiers, recherche, lecture complète, pièces jointes, réponse, transfert, écriture, favoris, archive, corbeille, annulation.
+- Fenêtre Drive : glisser-déposer avec choix du dossier, aperçu, téléchargement, déplacement, nouveau nom, favoris, corbeille, lien.
+- Widgets : molette, boutons favori et corbeille au survol, dépôt de fichiers sur Drive, message à l'arrivée d'un mail.
+- Vérifié : tests automatiques, vraies fenêtres avec des données inventées, vrai glisser-déposer depuis l'Explorateur. Pas encore essayé avec un vrai compte Google.

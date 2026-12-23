@@ -14,6 +14,7 @@ pub struct Message {
     pub text: String,
     /// Icône d'application, sinon un pictogramme.
     pub icon: Option<Image>,
+    pub glyph: Glyph,
     pub button: Option<(&'static str, Act)>,
 }
 
@@ -45,7 +46,7 @@ impl Toast {
                     None => {
                         let ink = ui.ink;
                         ui.fill(18.0, 20.0, 54.0, 54.0, 9.0, ink, 0.07);
-                        ui.glyph(Glyph::Clock, 45.0, 47.0, 24.0, 0.9);
+                        ui.glyph(m.glyph, 45.0, 47.0, 24.0, 0.9);
                     }
                 }
                 ui.text(&m.title, 88.0, 30.0, font(13.5).bold().max(266.0));

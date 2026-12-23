@@ -2,16 +2,18 @@
 
 use crate::ui::{Act, Ui, font};
 use crate::widgets::{bytes, header, hint};
+use core_portable::bridge::Target;
 use core_portable::date::Moment;
 use core_portable::glyphs::Glyph;
-use core_portable::google::{Safe, file_link, mail_link, when};
+use core_portable::google::{Mail, Safe, when};
+use core_portable::paint::color;
 use core_portable::theme::Rgb;
 use core_portable::widgets::Size;
 use std::time::{Duration, Instant};
-use sys_windows::google::{Failure, Fresh};
+use sys_windows::google::{Action, Block, Failure, Fresh};
 use sys_windows::system;
 
-const EVERY: Duration = Duration::from_secs(5 * 60);
+const EVERY: Duration = Duration::from_secs(3 * 60);
 /// Une couleur par compte, dans l'ordre d'ajout.
 const TINTS: [Rgb; 6] = [
     [128, 156, 204],
@@ -31,7 +33,12 @@ pub fn tint(i: usize) -> Rgb {
 pub enum Ask {
     /// Choisir le fichier d'identité donné par Google.
     Import,
-    Connect,
+    /// Ajouter un compte, ou autoriser à nouveau celui-ci.
+    Connect(String),
+    /// Agir sur une conversation : compte, conversation, action.
+    Do(String, String, Action),
+    /// Molette : mails ou Drive, sens, nombre de lignes visibles.
+    Scroll(bool, i32, usize),
     Remove(String),
     /// Compte suivant dans le widget des mails, ou du Drive.
     NextMail,
@@ -42,6 +49,7 @@ pub enum News {
     Imported(Option<bool>),
     Connected(Result<String, Failure>),
     Removed(bool),
+    Done(String, String, Action, Result<(), Block>),
     Fresh(Vec<Fresh>),
 }
 
@@ -56,6 +64,9 @@ pub struct Google {
     /// 0 : tous les comptes ; sinon le rang du compte, à partir de 1.
     mail_of: usize,
     drive_of: usize,
+    /// Première ligne montrée.
+    mail_at: usize,
+    drive_at: usize,
 }
 
 impl Google {
@@ -63,6 +74,7 @@ impl Google {
     pub fn follow(&mut self, s: &Safe) {
         self.client = s.client.is_some();
         let mut old = std::mem::take(&mut self.accounts);
+        let before = old.len();
         for k in &s.keys {
             let known = old.iter().position(|a| a.email == k.email);
             self.accounts.push(match known {
@@ -73,7 +85,60 @@ impl Google {
                 },
             });
         }
-        (self.mail_of, self.drive_of, self.asked) = (0, 0, None);
+        let same = old.is_empty() && self.accounts.len() == before;
+        if !same {
+            (self.mail_of, self.drive_of) = (0, 0);
+            (self.mail_at, self.drive_at) = (0, 0);
+        }
+        self.asked = None;
+    }
+
+    /// Ce qui est montré a changé chez Google.
+    pub fn stale(&mut self) {
+        self.asked = None;
+    }
+
+    /// Montre le résultat tout de suite, sans attendre Google.
+    pub fn act(&mut self, account: &str, thread: &str, action: Action) {
+        let Some(a) = self.accounts.iter_mut().find(|a| a.email == account) else {
+            return;
+        };
+        let Some(all) = &mut a.mails else { return };
+        match action {
+            Action::Trash => all.retain(|m| m.thread != thread),
+            Action::Star(on) => all
+                .iter_mut()
+                .filter(|m| m.thread == thread)
+                .for_each(|m| m.starred = on),
+            Action::Untrash => {}
+        }
+    }
+
+    pub fn scroll(&mut self, mail: bool, by: i32, room: usize) {
+        let of = if mail { self.mail_of } else { self.drive_of };
+        let count = |a: &Fresh| match mail {
+            true => a.mails.as_ref().map_or(0, Vec::len),
+            false => a.files.as_ref().map_or(0, Vec::len),
+        };
+        let all: usize = self.shown(of).map(|a| count(a.1)).sum();
+        let at = if mail {
+            &mut self.mail_at
+        } else {
+            &mut self.drive_at
+        };
+        *at = at
+            .saturating_add_signed(by as isize)
+            .min(all.saturating_sub(room));
+    }
+
+    /// Compte montré par le widget Drive ; vide s'il les montre tous.
+    pub fn drive_account(&self) -> String {
+        self.only(self.drive_of)
+    }
+
+    fn only(&self, of: usize) -> String {
+        let a = of.checked_sub(1).and_then(|i| self.accounts.get(i));
+        a.map_or(String::new(), |a| a.email.clone())
     }
 
     /// Rend `true` s'il est temps de demander les nouveautés, et le note.
@@ -86,30 +151,43 @@ impl Google {
         true
     }
 
-    /// Une partie illisible cette fois garde son contenu d'avant.
-    pub fn fresh(&mut self, all: Vec<Fresh>) {
+    /// Une partie illisible cette fois garde son contenu d'avant. Rend les mails non lus qui
+    /// viennent d'arriver, avec leur compte.
+    pub fn fresh(&mut self, all: Vec<Fresh>) -> Vec<(String, Mail)> {
         self.reading = false;
+        let mut arrived = vec![];
         for new in all {
             // Retiré pendant la lecture : il ne revient pas.
             let Some(a) = self.accounts.iter_mut().find(|a| a.email == new.email) else {
                 continue;
             };
-            a.expired = new.expired;
+            (a.expired, a.narrow) = (new.expired, new.narrow);
+            if let (Some(old), Some(now)) = (&a.mails, &new.mails) {
+                // Un mail plus ancien peut revenir de la corbeille : ce n'est pas une arrivée.
+                let last = old.iter().map(|m| m.at).max().unwrap_or(i64::MIN);
+                let is_new =
+                    |m: &&Mail| m.unread && m.at >= last && !old.iter().any(|o| o.id == m.id);
+                arrived.extend(
+                    now.iter()
+                        .filter(is_new)
+                        .map(|m| (a.email.clone(), m.clone())),
+                );
+            }
             a.unread = new.unread.or(a.unread);
             a.mails = new.mails.or(a.mails.take());
             a.files = new.files.or(a.files.take());
             a.space = new.space.or(a.space.take());
         }
+        arrived
     }
 
     pub fn next(&mut self, mail: bool) {
         let n = self.accounts.len() + 1;
-        let at = if mail {
-            &mut self.mail_of
+        if mail {
+            (self.mail_of, self.mail_at) = ((self.mail_of + 1) % n, 0);
         } else {
-            &mut self.drive_of
-        };
-        *at = (*at + 1) % n;
+            (self.drive_of, self.drive_at) = ((self.drive_of + 1) % n, 0);
+        }
     }
 
     fn shown(&self, of: usize) -> impl Iterator<Item = (usize, &Fresh)> {
@@ -146,6 +224,20 @@ fn top(ui: &mut Ui, title: &str, of: usize, next: Ask, w: f32, h: f32) -> Option
             ui.button("Connecter Google", x, h - 50.0, wide, true, Act::Accounts);
         }
         return None;
+    }
+    let target = Target {
+        account: g.only(of),
+        ..Target::default()
+    };
+    if ui.zone(
+        10.0,
+        9.0,
+        84.0,
+        26.0,
+        Act::Page(next == Ask::NextDrive, target),
+    ) {
+        let ink = ui.ink;
+        ui.fill(10.0, 9.0, 84.0, 26.0, 6.0, ink, 0.08);
     }
     if g.accounts.len() > 1 {
         let name = match of.checked_sub(1).and_then(|i| g.accounts.get(i)) {
@@ -193,20 +285,16 @@ struct Line<'a> {
     note: String,
     at: i64,
     strong: bool,
-    link: String,
+    act: Act,
+    /// Conversation et favori, pour les boutons d'un mail.
+    mail: Option<(&'a str, bool)>,
 }
 
 fn lines(ui: &mut Ui, all: &[Line], many: bool, w: f32, top: f32, step: f32) {
     let now = ui.x.world.now;
     for (i, l) in all.iter().enumerate() {
         let y = top + i as f32 * step;
-        let hot = ui.zone(
-            8.0,
-            y - step / 2.0,
-            w - 16.0,
-            step,
-            Act::Browse(l.link.clone()),
-        );
+        let hot = ui.zone(8.0, y - step / 2.0, w - 16.0, step, l.act.clone());
         let ink = ui.ink;
         if hot {
             ui.fill(8.0, y - step / 2.0, w - 16.0, step, 6.0, ink, 0.07);
@@ -217,18 +305,42 @@ fn lines(ui: &mut Ui, all: &[Line], many: bool, w: f32, top: f32, step: f32) {
         } else {
             16.0
         };
-        let date = when(now, local(l.at));
-        let used = ui.text(&date, w - 16.0, y - 8.0, font(11.0).right().dim());
+        let used = match l.mail {
+            Some((thread, starred)) if hot => {
+                let email = ui.x.world.google.accounts[l.account].email.clone();
+                let ask = |a| Act::Google(Ask::Do(email.clone(), thread.to_owned(), a));
+                ui.round(Glyph::Trash, w - 27.0, y, 28.0, ask(Action::Trash));
+                ui.round(Glyph::Star, w - 57.0, y, 28.0, ask(Action::Star(!starred)));
+                if starred {
+                    let ink = color(ui.x.theme.accent, 1.0);
+                    ui.glyph_in(Glyph::Star, w - 57.0, y, 14.0, ink);
+                }
+                60.0
+            }
+            _ => {
+                let date = when(now, local(l.at));
+                let used = ui.text(&date, w - 16.0, y - 8.0, font(11.0).right().dim());
+                if l.mail.is_some_and(|m| m.1) {
+                    let ink = color(ui.x.theme.accent, 1.0);
+                    ui.glyph_in(Glyph::Star, w - 24.0, y + 8.0, 13.0, ink);
+                }
+                used
+            }
+        };
         let room = w - left - 26.0 - used;
         let f = font(12.5).max(room);
         let f = if l.strong { f.bold() } else { f.alpha(0.85) };
         ui.text(l.title, left, y - 8.0, f);
-        let f = font(11.5).dim().max(w - left - 16.0);
+        let f = font(11.5)
+            .dim()
+            .max(w - left - if l.mail.is_some() { 42.0 } else { 16.0 });
+        let f = if hot { f.max(room) } else { f };
         ui.text(&l.note, left, y + 8.0, f);
     }
 }
 
-fn room(size: Size) -> usize {
+/// Nombre de lignes visibles.
+pub fn room(size: Size) -> usize {
     match size {
         Size::S => 0,
         Size::M => 3,
@@ -254,7 +366,7 @@ pub fn mails(ui: &mut Ui, size: Size, w: f32, h: f32) {
             40.0,
             w - 16.0,
             h - 48.0,
-            Act::Browse(mail_link(first, None)),
+            Act::Page(false, target(first, "")),
         );
         let big = if read {
             unread.to_string()
@@ -287,23 +399,32 @@ pub fn mails(ui: &mut Ui, size: Size, w: f32, h: f32) {
             note: m.subject.clone(),
             at: m.at,
             strong: m.unread,
-            link: mail_link(&a.email, Some(&m.id)),
+            act: Act::Page(false, target(&a.email, &m.thread)),
+            mail: Some((&m.thread, m.starred)),
         }));
     }
     list(
         ui,
         all,
-        (of, size, w, h),
+        (of, g.mail_at, size, w, h),
         ["Boîte vide", "Je lis tes mails…"],
         { g.shown(of).any(|a| a.1.mails.is_some()) },
     );
+}
+
+fn target(account: &str, item: &str) -> Target {
+    Target {
+        account: account.into(),
+        item: item.into(),
+        ..Target::default()
+    }
 }
 
 /// Les plus récents d'abord, tous comptes mêlés.
 fn list(
     ui: &mut Ui,
     mut all: Vec<Line>,
-    (of, size, w, h): (usize, Size, f32, f32),
+    (of, at, size, w, h): (usize, usize, Size, f32, f32),
     [empty, waiting]: [&str; 2],
     read: bool,
 ) {
@@ -315,8 +436,25 @@ fn list(
         return;
     }
     all.sort_by_key(|l| std::cmp::Reverse(l.at));
-    all.truncate(room(size) - usize::from(late));
+    let (count, room) = (all.len(), room(size) - usize::from(late));
+    let at = at.min(count.saturating_sub(room));
+    all.drain(..at);
+    all.truncate(room);
     let many = ui.x.world.google.accounts.len() > 1;
+    if count > room {
+        // Où l'on en est dans la liste.
+        let (tall, ink) = (room as f32 * 38.0, ui.ink);
+        let part = tall / count as f32;
+        ui.fill(
+            w - 5.0,
+            36.0 + part * at as f32,
+            2.0,
+            part * room as f32,
+            1.0,
+            ink,
+            0.25,
+        );
+    }
     lines(ui, &all, many, w, 55.0, 38.0);
 }
 
@@ -336,7 +474,7 @@ pub fn drive(ui: &mut Ui, size: Size, w: f32, h: f32) {
             40.0,
             w - 16.0,
             h - 48.0,
-            Act::Browse(file_link(first, "")),
+            Act::Page(true, target(first, "")),
         );
         let spaces = || g.shown(of).filter_map(|a| a.1.space.as_ref());
         if spaces().next().is_none() {
@@ -369,13 +507,14 @@ pub fn drive(ui: &mut Ui, size: Size, w: f32, h: f32) {
             note: f.kind.into(),
             at: f.at,
             strong: false,
-            link: file_link(&a.email, &f.link),
+            act: Act::Page(true, target(&a.email, &f.id)),
+            mail: None,
         }));
     }
     list(
         ui,
         all,
-        (of, size, w, h),
+        (of, g.drive_at, size, w, h),
         ["Aucun fichier", "Je lis ton Drive…"],
         { g.shown(of).any(|a| a.1.files.is_some()) },
     );
@@ -384,12 +523,13 @@ pub fn drive(ui: &mut Ui, size: Size, w: f32, h: f32) {
 /// Deux comptes inventés, pour les images de contrôle.
 #[cfg(feature = "snapshot")]
 pub fn example(now: Moment) -> Google {
-    use core_portable::google::{File, Mail, Space};
+    use core_portable::google::{File, Space};
     let base = now.minutes();
     let accounts = [("lou@exemple.fr", 0), ("lou.travail@exemple.fr", 7)]
         .map(|(email, shift)| Fresh {
             email: email.into(),
             expired: false,
+            narrow: false,
             unread: Some(3 + shift as u32),
             mails: Some(
                 [
@@ -405,10 +545,12 @@ pub fn example(now: Moment) -> Google {
                 .into_iter()
                 .map(|(from, subject, ago)| Mail {
                     id: "1".into(),
+                    thread: "1".into(),
                     from: from.into(),
                     subject: subject.into(),
                     at: base - ago - shift,
                     unread: ago < 500,
+                    starred: ago == 300,
                 })
                 .collect(),
             ),
@@ -416,6 +558,7 @@ pub fn example(now: Moment) -> Google {
                 [("Budget 2027", "Sheets", 90), ("Rapport.pdf", "PDF", 2000)]
                     .into_iter()
                     .map(|(name, kind, ago)| File {
+                        id: "1".into(),
                         name: name.into(),
                         kind,
                         link: String::new(),
@@ -474,6 +617,36 @@ mod tests {
         g.next(true);
         g.next(true);
         assert_eq!(g.shown(g.mail_of).count(), 2);
+        // Seul un vrai nouveau mail non lu est annoncé, jamais le premier relevé.
+        let mail = |id: &str, at, unread| Mail {
+            id: id.into(),
+            thread: id.into(),
+            from: String::new(),
+            subject: String::new(),
+            at,
+            unread,
+            starred: false,
+        };
+        let with = |mails| Fresh {
+            mails: Some(mails),
+            ..new("a", None)
+        };
+        assert!(g.fresh(vec![with(vec![mail("1", 5, true)])]).is_empty());
+        let got = g.fresh(vec![with(vec![
+            mail("3", 9, true),
+            mail("2", 8, false),
+            mail("1", 5, true),
+            mail("0", 2, true),
+        ])]);
+        assert_eq!(got.iter().map(|m| &m.1.id).collect::<Vec<_>>(), ["3"]);
+        g.scroll(true, 1, 3);
+        g.scroll(true, 1, 3);
+        assert_eq!(g.mail_at, 1, "la liste ne dépasse pas sa fin");
+        g.scroll(true, -1, 3);
+        g.act("a", "3", Action::Trash);
+        g.act("a", "1", Action::Star(true));
+        let all = g.accounts[0].mails.as_ref().unwrap();
+        assert!(all.len() == 3 && all[1].starred);
         safe.keys.remove(0);
         g.follow(&safe);
         assert_eq!((g.accounts.len(), g.accounts[0].unread), (1, Some(1)));

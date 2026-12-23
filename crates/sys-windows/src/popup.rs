@@ -4,6 +4,9 @@ use crate::screen::Bounds;
 use crate::window::{Event, Surface, on_screen, present, push};
 use crate::windows_list::Window;
 use std::cell::Cell;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
@@ -14,17 +17,19 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
-use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
+use windows::Win32::UI::Shell::{
+    ABN_FULLSCREENAPP, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GWLP_USERDATA,
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST,
     IDC_ARROW, LWA_ALPHA, LoadCursorW, LoadIconW, MA_NOACTIVATE, RegisterClassW, SW_HIDE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_INACTIVE,
-    WINDOWPOS, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_WINDOWPOSCHANGING, WNDCLASSW,
-    WS_DISABLED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WINDOWPOS, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_DISABLED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -53,6 +58,8 @@ pub enum Input {
     Wheel(i32),
     Key(Key),
     Char(char),
+    /// Des fichiers viennent d'être lâchés : voir `dropped`.
+    Drop,
     /// L'utilisateur est passé à autre chose.
     Blur,
 }
@@ -61,6 +68,12 @@ thread_local! {
     /// La fenêtre du bureau remonte volontairement.
     static RAISING: Cell<bool> = const { Cell::new(false) };
     static NEXT: Cell<u32> = const { Cell::new(1) };
+    static DROPPED: Cell<Vec<PathBuf>> = const { Cell::new(vec![]) };
+}
+
+/// Fichiers lâchés, rendus une seule fois.
+pub fn dropped() -> Vec<PathBuf> {
+    DROPPED.take()
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -106,6 +119,22 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 }
             }
             return LRESULT(0);
+        }
+        WM_DROPFILES => {
+            let mut all = vec![];
+            // SAFETY: Windows fournit une liste valide, rendue une seule fois ; chaque tampon a
+            // la taille annoncée par Windows.
+            unsafe {
+                let list = HDROP(wp.0 as *mut _);
+                for i in 0..DragQueryFileW(list, u32::MAX, None) {
+                    let mut room = vec![0u16; DragQueryFileW(list, i, None) as usize + 1];
+                    let n = DragQueryFileW(list, i, Some(&mut room)) as usize;
+                    all.push(PathBuf::from(OsString::from_wide(&room[..n])));
+                }
+                DragFinish(list);
+            }
+            DROPPED.set(all);
+            Input::Drop
         }
         WM_RBUTTONUP => Input::Menu(x, y),
         WM_MOUSEWHEEL => Input::Wheel(i32::from((wp.0 >> 16) as i16)),
@@ -219,6 +248,12 @@ impl Popup {
             layer,
             shown: Cell::new(false),
         })
+    }
+
+    /// Des fichiers peuvent être lâchés sur cette fenêtre.
+    pub fn accept_files(&self) {
+        // SAFETY: notre propre fenêtre.
+        unsafe { DragAcceptFiles(self.hwnd, true) };
     }
 
     pub fn id(&self) -> u32 {

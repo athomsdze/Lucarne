@@ -12,8 +12,8 @@ use core_portable::weather::{
     City, Forecast, city_path, forecast_path, read_cities, read_city, read_forecast,
 };
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 use sys_windows::apps::Com;
 use sys_windows::media::{Media, Order, Track};
@@ -30,6 +30,9 @@ const WEATHER_EVERY: Duration = Duration::from_secs(30 * 60);
 const WEATHER_RETRY: Duration = Duration::from_secs(15 * 60);
 const UPDATE_EVERY: Duration = Duration::from_secs(30 * 60);
 const PHOTO: usize = 720;
+
+/// Accès à Google pour les boutons des widgets.
+static SESSION: LazyLock<google::Session> = LazyLock::new(google::Session::default);
 
 pub enum Job {
     City(Option<City>),
@@ -266,7 +269,13 @@ impl World {
         });
     }
 
-    /// Nouveautés des comptes Google, au plus toutes les cinq minutes.
+    /// Des comptes ont pu changer : les accès gardés ne valent plus.
+    pub fn follow_google(&mut self) {
+        SESSION.forget();
+        self.google.follow(&google::load());
+    }
+
+    /// Nouveautés des comptes Google, au plus toutes les trois minutes.
     pub fn look_at_google(&mut self) {
         if self.online && self.google.due() {
             self.work(|| Job::Google(News::Fresh(google::refresh())));
@@ -279,11 +288,19 @@ impl World {
                 let file = personal::choose(false);
                 Job::Google(News::Imported(file.map(|f| google::import(&f))))
             }),
-            Ask::Connect if self.google.connecting => {}
-            Ask::Connect => {
+            Ask::Connect(_) if self.google.connecting => {}
+            Ask::Connect(hint) => {
                 self.google.connecting = true;
-                self.work(|| Job::Google(News::Connected(google::connect())));
+                self.work(move || Job::Google(News::Connected(google::connect(&hint))));
             }
+            Ask::Do(account, thread, action) => {
+                self.google.act(&account, &thread, action);
+                self.work(move || {
+                    let done = SESSION.touch(&account, &thread, action);
+                    Job::Google(News::Done(account, thread, action, done))
+                });
+            }
+            Ask::Scroll(mail, by, room) => self.google.scroll(mail, by, room),
             Ask::Remove(email) => {
                 self.work(move || Job::Google(News::Removed(google::remove(&email))));
             }

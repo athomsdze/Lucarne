@@ -217,6 +217,8 @@ pub struct Settings {
     pub video_covers: bool,
     /// Installe seul les nouvelles versions déposées sur ce PC.
     pub auto_update: bool,
+    /// Prévient quand un mail arrive, si le widget Mails est sur le bureau.
+    pub mail_alerts: bool,
     pub city: Option<City>,
     pub reminders: Vec<Reminder>,
     pub countdowns: Vec<Countdown>,
@@ -264,6 +266,7 @@ impl Default for Settings {
             online: true,
             video_covers: false,
             auto_update: true,
+            mail_alerts: true,
             city: None,
             reminders: vec![],
             countdowns: vec![],

@@ -51,5 +51,5 @@ Sans image fournie par l'application, une fenêtre réduite, en pause ou protég
 
 ## Mails et Drive
 
-- Gmail et Google Drive seulement pour l'instant. Pas de réponse, de suppression ni de marquage depuis le widget : un clic ouvre la page de Google.
+- Gmail et Google Drive seulement pour l'instant. Les fenêtres reprennent l'organisation de Gmail et de Drive, pas toutes leurs fonctions : ni libellés personnels, ni filtres, ni réglages de partage. Les documents Google s'ouvrent dans le navigateur. Les fenêtres Mails et Drive demandent WebView2, présent dans Windows 11.
 - Relevé toutes les 5 minutes, 8 lignes par compte.

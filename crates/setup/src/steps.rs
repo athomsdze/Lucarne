@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use sys_windows::apps::Com;
 use sys_windows::install::{self, Place};
-use sys_windows::{personal, wallpaper};
+use sys_windows::{page, personal, wallpaper};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LUCARNE: &str = "lucarne.exe";
@@ -70,6 +70,8 @@ pub fn install(places: &Places, options: Options) -> Outcome {
         return Err("Cet installateur est incomplet.".into());
     }
     let com = Com::new().map_err(|_| "Windows ne répond pas. Redémarre le PC.")?;
+    // Un mail en cours d'écriture est d'abord proposé en brouillon.
+    page::close_all(20_000);
     let running = install::close_running(12_000).map_err(|_| STILL_OPEN)?;
     // Le gardien s'arrête de lui-même juste après.
     install::wait_for_exit(&places.programs.join(GUARDIAN), 5_000);
@@ -164,6 +166,7 @@ pub fn launch(places: &Places) {
 /// Rétablit Windows d'abord : si cela échoue, rien n'est retiré.
 pub fn uninstall(places: &Places, erase: bool) -> Outcome {
     let _com = Com::new().map_err(|_| "Windows ne répond pas. Redémarre le PC.")?;
+    page::close_all(20_000);
     install::close_running(12_000).map_err(|_| STILL_OPEN)?;
     install::wait_for_exit(&places.programs.join(GUARDIAN), 5_000);
     let exe = places.programs.join(LUCARNE);

@@ -14,6 +14,7 @@ pub mod install;
 pub mod launch;
 pub mod media;
 pub mod memory;
+pub mod page;
 pub mod personal;
 pub mod popup;
 pub mod process;

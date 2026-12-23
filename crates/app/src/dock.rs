@@ -4,18 +4,21 @@
 use crate::desk::{self, Desk};
 use crate::draw::{self, Clock, Glass, Icon, Sizes, Theme};
 use crate::genie::Genie;
-use crate::google::{self, News};
+use crate::google::{self, Ask, News};
 use crate::grid::{self, Grid};
 use crate::menu::{self, Entry, Menu};
 use crate::preview::{self, Preview};
 use crate::toast::Message;
 use crate::ui::{Act, Clean, Ctx, View, font, sketch};
 use crate::world::{Job, Stage, Timer, World};
+use core_portable::bridge::Target;
 use core_portable::catalog::{Catalog, stem};
 use core_portable::clean;
 use core_portable::command::Command;
 use core_portable::date::Moment;
 use core_portable::dock::{Pins, Slot, Zoom, layout};
+use core_portable::glyphs::Glyph;
+use core_portable::google::Mail;
 use core_portable::paint::{Canvas, Image, Mask, Rect};
 use core_portable::pinned;
 use core_portable::restore;
@@ -28,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use sys_windows::apps::{Com, installed};
 use sys_windows::background;
+use sys_windows::google::Action;
 use sys_windows::popup::Input;
 use sys_windows::screen::{self, Bounds, Screen};
 use sys_windows::shell::{self, Tool};
@@ -521,6 +525,7 @@ fn desk_picture(mut dock: Dock, path: &str, kind: &str) -> Outcome<()> {
             title: "Nouvelle appli".into(),
             text: "Nouvelle application installée".into(),
             icon: Some(icon),
+            glyph: Glyph::Clock,
             button: Some(("Garder dans le dock", Act::Close)),
         };
         desk.notify(x, m, bottom)?;
@@ -1181,7 +1186,8 @@ impl Dock {
 
     /// Installe la version prête, sans couper un jeu, une vidéo ou un minuteur.
     fn install_update(&mut self) {
-        if self.covered || self.world.focus.is_some() {
+        // Un mail en cours d'écriture ne doit pas être coupé.
+        if self.covered || self.world.focus.is_some() || sys_windows::page::any_open() {
             return;
         }
         if let Some(r) = self.update.take()
@@ -1235,7 +1241,20 @@ impl Dock {
             title: title.into(),
             text,
             icon: None,
+            glyph: Glyph::Clock,
             button: None,
+        });
+        self.next_message();
+    }
+
+    /// Message des mails, avec un bouton.
+    fn say_mail(&mut self, title: String, text: String, button: (&'static str, Act)) {
+        self.messages.push(Message {
+            title,
+            text,
+            icon: None,
+            glyph: Glyph::Mail,
+            button: Some(button),
         });
         self.next_message();
     }
@@ -1308,6 +1327,12 @@ impl Dock {
                 }
             }
             Wake::Pins => self.follow_pins()?,
+            Wake::Google => {
+                self.world.follow_google();
+                self.google_due();
+                self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
+                self.desk.touch_panels();
+            }
             Wake::Job => {
                 while let Ok(job) = self.world.jobs.try_recv() {
                     self.finish(job)?;
@@ -1655,6 +1680,10 @@ impl Dock {
                 self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
                 self.desk.touch_panels();
             }
+            Act::Page(drive, target) => {
+                self.desk.close();
+                crate::page::open(drive, &target);
+            }
             Act::Accounts => {
                 if self.desk.options.is_none() {
                     self.act(Act::Show(View::Options))?;
@@ -1700,17 +1729,61 @@ impl Dock {
                     "Le fichier n'a pas pu être écrit.".into(),
                 );
             }
+            News::Done(account, thread, action, done) => {
+                match (action, done) {
+                    (Action::Trash, Ok(())) => {
+                        let back = Ask::Do(account, thread, Action::Untrash);
+                        self.say_mail(
+                            "Mail mis à la corbeille".into(),
+                            "Il y reste 30 jours.".into(),
+                            ("Annuler", Act::Google(back)),
+                        );
+                    }
+                    (_, Ok(())) => {}
+                    (_, Err(b)) => {
+                        let why = crate::page::trouble(b).to_owned();
+                        let go = ("Voir mes comptes", Act::Accounts);
+                        self.say_mail("Action impossible".into(), why, go);
+                    }
+                }
+                self.world.google.stale();
+                self.google_due();
+                return;
+            }
             News::Fresh(all) => {
-                self.world.google.fresh(all);
+                let new = self.world.google.fresh(all);
+                if self.settings.mail_alerts && !self.covered {
+                    self.announce_mail(&new);
+                }
+                // Quelque chose a changé pendant la lecture.
+                self.google_due();
                 self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
                 self.desk.touch_panels();
                 return;
             }
         }
-        self.world.google.follow(&sys_windows::google::load());
+        self.world.follow_google();
         self.google_due();
         self.desk.widgets.touch(&[Kind::Mails, Kind::Drive]);
         self.desk.touch_panels();
+    }
+
+    fn announce_mail(&mut self, new: &[(String, Mail)]) {
+        let Some((account, first)) = new.first() else {
+            return;
+        };
+        let mut target = Target {
+            account: account.clone(),
+            ..Target::default()
+        };
+        let (title, text) = if new.len() == 1 {
+            target.item.clone_from(&first.thread);
+            (first.from.clone(), first.subject.clone())
+        } else {
+            let from: Vec<&str> = new.iter().map(|m| m.1.from.as_str()).collect();
+            (format!("{} nouveaux mails", new.len()), from.join(", "))
+        };
+        self.say_mail(title, text, ("Ouvrir", Act::Page(false, target)));
     }
 
     /// Rien n'est demandé à Google tant qu'aucun widget ne le montre.
@@ -2507,6 +2580,7 @@ impl Dock {
             let side = (54.0 * self.sizes.k) as usize;
             self.messages.push(Message {
                 icon: Some(draw::app_image(&self.com, &app.id, &app.name, side)),
+                glyph: Glyph::Clock,
                 title: app.name,
                 text: "Nouvelle application installée".into(),
                 button: Some(("Garder dans le dock", Act::Pin(app.id))),

@@ -5,6 +5,7 @@ use crate::google::{Ask, tint};
 use crate::ui::{Act, Ctx, Panel, Ui, View, edit, font};
 use crate::widgets;
 use core_portable::art::Art;
+use core_portable::bridge::Target;
 use core_portable::glyphs::Glyph;
 use core_portable::paint::color;
 use core_portable::scenes::{
@@ -721,6 +722,11 @@ fn accounts(r: &mut Rows) {
             let f = font(12.0).right().ink(r.ui.x.theme.accent);
             r.ui.text("À reconnecter", LEFT + WIDE - 110.0, r.y + 23.0, f);
         }
+        if a.narrow && !a.expired {
+            let more = Act::Google(Ask::Connect(a.email.clone()));
+            let x = LEFT + WIDE - 206.0;
+            r.ui.button("Autoriser", x, r.y + 6.0, 102.0, true, more);
+        }
         let out = Act::Google(Ask::Remove(a.email.clone()));
         r.ui.button("Retirer", LEFT + WIDE - 96.0, r.y + 6.0, 88.0, false, out);
         r.y += 52.0;
@@ -734,10 +740,23 @@ fn accounts(r: &mut Rows) {
     } else {
         "Ajouter un compte"
     };
-    let add = Act::Google(Ask::Connect);
+    let add = Act::Google(Ask::Connect(String::new()));
     r.ui.button(word, LEFT, r.y, half, !g.connecting, add);
+    if !g.accounts.is_empty() {
+        let (x, w) = (LEFT + half + 10.0, (half - 10.0) / 2.0);
+        let page = |drive| Act::Page(drive, Target::default());
+        r.ui.button("Ouvrir Mails", x, r.y, w, false, page(false));
+        r.ui.button("Ouvrir Drive", x + w + 10.0, r.y, w, false, page(true));
+    }
     r.y += 48.0;
-    r.note("Lucarne lit les titres des mails et les noms des fichiers, jamais leur contenu.");
+    r.toggle(
+        "Prévenir quand un mail arrive",
+        "Si le widget Mails est sur le bureau",
+        r.ui.x.settings.mail_alerts,
+        |s, v| s.mail_alerts = v,
+    );
+    r.note("Un mail ou un fichier n'est lu en entier que si tu l'ouvres.");
+    r.note("Supprimer met à la corbeille de Google : rien n'est effacé pour toujours.");
     r.note("Ton mot de passe reste chez Google. Les clés sont chiffrées sur ce PC.");
 }
 
