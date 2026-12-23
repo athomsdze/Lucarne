@@ -1,0 +1,20 @@
+[package]
+name = "setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[build-dependencies]
+core-portable = { path = "../core-portable" }
+
+[dependencies]
+core-portable = { path = "../core-portable" }
+sys-windows = { path = "../sys-windows" }
+
+[features]
+# Enregistre une image de la fenêtre, sans la montrer. Absent de la version livrée.
+snapshot = []
