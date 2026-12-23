@@ -26,6 +26,12 @@ if (-not $Local) {
 $Vers = if ($Local) { Join-Path $HOME 'Lucarne\Mises à jour' } else { Join-Path $root 'dist\publication' }
 if (-not $DejaFabrique) { & (Join-Path $PSScriptRoot 'setup.ps1'); if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 $setup = Join-Path $root 'dist\Lucarne-Setup.exe'
+# Rien de ce PC ne doit partir : ni dossier personnel, ni nom du compte Windows.
+$bytes = [IO.File]::ReadAllBytes($setup)
+$private = '(?i)[\\/]Users[\\/]' + [regex]::Escape((Split-Path $HOME -Leaf))
+foreach ($e in [Text.Encoding]::Latin1, [Text.Encoding]::Unicode) {
+    if ($e.GetString($bytes) -match $private) { throw 'L''installateur contient un chemin de ce PC : publication arrêtée.' }
+}
 $version = (Get-Item $setup).VersionInfo.ProductVersion.Trim()
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 $key = [Security.Cryptography.ECDsa]::Create(); $read = 0

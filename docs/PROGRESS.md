@@ -126,3 +126,7 @@ Essayé en vrai dans un profil d'essai : première installation, mise à jour pa
 - Vérifié : tests automatiques, vraie saisie au clavier et vrai glisser-déposer depuis l'Explorateur, avec des comptes inventés.
 - Optimisations : relevé Gmail en une demande quand la boîte n'a pas changé, photos décodées hors du fil d'affichage, éléments hors écran non dessinés dans les grandes fenêtres, mémoire des aperçus rendue à la fermeture.
 - Corrections : messages gardés tant que la page s'ouvre, fenêtre figée qui ne bloque plus Lucarne, longues listes de fichiers lâchées sur le widget.
+
+## Version 1.3.1
+
+- L'installateur ne contient plus les chemins du PC qui le fabrique ; la publication s'arrête s'ils reviennent.
