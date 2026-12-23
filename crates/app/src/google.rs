@@ -54,6 +54,8 @@ pub enum Ask {
     Over(Option<Size>),
     Send(Place),
     Stop,
+    /// Regarder tout de suite s'il y a du nouveau.
+    Reload,
     /// Compte suivant dans le widget des mails, ou du Drive.
     NextMail,
     NextDrive,
@@ -127,6 +129,8 @@ pub struct Google {
     /// Le navigateur attend l'utilisateur.
     pub connecting: bool,
     reading: bool,
+    /// Le relevé en cours a été demandé par le bouton.
+    reloading: bool,
     asked: Option<Instant>,
     /// 0 : tous les comptes ; sinon le rang du compte, à partir de 1.
     mail_of: usize,
@@ -173,6 +177,16 @@ impl Google {
     /// Les mails trouvés ne sont plus sûrs : ils seront relus.
     pub fn forget_mails(&mut self) {
         self.search[1].found = None;
+    }
+
+    pub fn reload(&mut self) {
+        (self.reloading, self.asked) = (true, None);
+    }
+
+    /// Rend `true` si le bouton attendait un relevé et que Google n'a rien dit.
+    pub fn reloaded(&mut self, all: &[Fresh]) -> bool {
+        let mute = |a: &Fresh| !a.expired && a.mails.is_none() && a.unread.is_none();
+        std::mem::take(&mut self.reloading) && all.iter().all(mute)
     }
 
     /// Montre le résultat tout de suite, sans attendre Google.
@@ -485,9 +499,9 @@ fn top(ui: &mut Ui, title: &str, of: usize, next: Ask, w: f32, h: f32) -> Option
         let ink = ui.ink;
         ui.fill(10.0, 9.0, 84.0, 26.0, 6.0, ink, 0.08);
     }
-    // Le bouton de recherche des mails tient au bout de la ligne.
+    // Les deux boutons des mails tiennent au bout de la ligne.
     let end = if next == Ask::NextMail && w >= 200.0 {
-        w - 40.0
+        w - 68.0
     } else {
         w - 16.0
     };
@@ -642,11 +656,13 @@ pub fn mails(ui: &mut Ui, size: Size, w: f32, h: f32) {
         }
         if !open {
             ui.round(Glyph::Search, w - 27.0, 60.0, 30.0, find);
+            reload(ui, w - 27.0, 92.0, 30.0);
         }
         return;
     }
     if !open {
         ui.round(Glyph::Search, w - 23.0, 22.0, 28.0, find);
+        reload(ui, w - 51.0, 22.0, 28.0);
     }
     if read && unread > 0 && !open {
         let accent = ui.x.theme.accent;
@@ -668,6 +684,15 @@ pub fn mails(ui: &mut Ui, size: Size, w: f32, h: f32) {
         ["Boîte vide", "Je lis tes mails…"],
         { g.shown(of).any(|a| a.1.mails.is_some()) },
     );
+}
+
+/// Bouton qui relit les comptes ; pâle le temps de la lecture.
+fn reload(ui: &mut Ui, x: f32, y: f32, d: f32) {
+    if ui.x.world.google.reloading {
+        ui.glyph(Glyph::Reload, x, y, d * 0.5, 0.3);
+    } else {
+        ui.round(Glyph::Reload, x, y, d, Act::Google(Ask::Reload));
+    }
 }
 
 fn mail_line<'a>(g: &Google, account: usize, m: &'a Mail) -> Line<'a> {
@@ -1222,6 +1247,7 @@ impl Google {
                     ..Found::default()
                 });
             }
+            "relire" => self.reloading = true,
             "chercher" => self.search[1].typing = true,
             "mails-trouves" => {
                 let all = self.accounts.iter();
@@ -1292,6 +1318,14 @@ mod tests {
         // Sans réseau, l'ancien nombre reste.
         g.fresh(vec![new("a", None)]);
         assert_eq!(g.accounts[0].unread, Some(4));
+        // Le bouton n'attend pas les trois minutes, et signale un silence une seule fois.
+        assert!(!g.due());
+        g.reload();
+        assert!(g.due());
+        assert!(g.reloaded(&[new("a", None)]) && !g.reloaded(&[new("a", None)]));
+        g.reload();
+        assert!(!g.reloaded(&[new("a", None), new("b", Some(1))]));
+        g.fresh(vec![]);
         g.next(true);
         assert_eq!(g.shown(g.mail_of).map(|a| a.0).collect::<Vec<_>>(), [0]);
         g.next(true);

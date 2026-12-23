@@ -396,6 +396,12 @@ impl World {
                     s.stop.store(true, Ordering::Relaxed);
                 }
             }
+            Ask::Reload => {
+                if self.online {
+                    self.google.reload();
+                    self.look_at_google();
+                }
+            }
             Ask::NextMail => self.google.next(true),
             Ask::NextDrive => self.google.next(false),
         }

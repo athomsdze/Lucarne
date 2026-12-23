@@ -1842,6 +1842,10 @@ impl Dock {
                 return;
             }
             News::Fresh(all) => {
+                if self.world.google.reloaded(&all) {
+                    let why = crate::page::trouble(Block::Offline).to_owned();
+                    self.say("Mails non rechargés", why);
+                }
                 let new = self.world.google.fresh(all);
                 if self.settings.mail_alerts && !self.covered {
                     self.announce_mail(&new);

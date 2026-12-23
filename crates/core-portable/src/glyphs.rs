@@ -49,6 +49,7 @@ pub enum Glyph {
     Trash,
     Folder,
     Upload,
+    Reload,
 }
 
 impl Glyph {
@@ -98,6 +99,7 @@ impl Glyph {
             Self::Trash => {
                 "M4 5.5h12M8 5.5V3.5h4V5.5M5.5 5.5l0.8 11h7.4l0.8 -11M8.5 8.5V13.5M11.5 8.5V13.5"
             }
+            Self::Reload => "M15.5 10a5.5 5.5 0 1 1-1.7-4M15.5 3.5v3h-3",
             Self::Close => "M5 5l10 10M15 5L5 15",
             Self::Plus => "M10 4v12M4 10h12",
             Self::Minus => "M4 10h12",

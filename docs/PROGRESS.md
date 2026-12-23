@@ -134,3 +134,7 @@ Essayé en vrai dans un profil d'essai : première installation, mise à jour pa
 ## Version 1.4.0
 
 - Widget Mails : bouton de recherche dans tous les comptes, résultats dans le widget, à toutes les tailles.
+
+## Version 1.4.1
+
+- Widget Mails : bouton pour recharger tout de suite, sans attendre le relevé des trois minutes.
